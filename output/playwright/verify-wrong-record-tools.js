@@ -20,7 +20,7 @@ async page => {
   }
   const fixture = await context.newPage(), mutations = [], reads = [], dialogs = [], errors = [];
   const assert = (pass, msg) => { if (!pass) throw Error(msg); };
-  let accept = false, favorite = true;
+  let accept = false, favorite = true, chapterWrong = 1;
   fixture.on('pageerror', error => errors.push(error.message));
   fixture.on('dialog', async dialog => { dialogs.push(dialog.message()); if (accept) await dialog.accept(); else await dialog.dismiss(); });
   fixture.setDefaultTimeout(12000);
@@ -54,8 +54,9 @@ async page => {
           mutations.push(payload); favorite = false; return reply({});
         }
         if (path.endsWith('/practices/get_paper_question')) {
-          if (payload.join_id===chapterJoin) return reply({practice_list:[{id:'qs_same',stats:{user_total_count:2,user_correct_count:1}}]});
-          assert(payload.join_id==='uwb_retake'&&payload.start===-1&&payload.end===-1,'Expected latest analysis paper');
+          if (payload.practice_id===chapter) return reply({practice_list:[{id:'qs_same',stats:{user_total_count:chapterWrong+1,user_correct_count:1}}]});
+          assert(payload.practice_id===resource&&payload.start===-1&&payload.end===-1,'Expected the native analysis paper');
+          if (payload.join_id!=='uwb_retake') return reply({practice_list:[]});
           return reply({practice_list:[{id:'qs_old',stats:{user_total_count:2,user_correct_count:0}},
             {id:'qs_new',stats:{user_total_count:1,user_correct_count:0}},
             {id:'qs_unknown',stats:{user_total_count:2,user_correct_count:1}},
@@ -97,7 +98,6 @@ async page => {
     await fixture.getByText('已取消 1 道重复收藏。错题记录未改动。').waitFor();
     assert(mutations.length===1&&mutations[0].question_id==='qs_same'&&mutations[0].is_collect===false&&
       mutations[0].task_id===task&&mutations[0].resource_id===resource,'Confirmed cleanup did not target the exact favorite');
-    await fixture.goto(origin+base+'/practice_sheet/'+resource+'?task_id='+task+'&join_id=uwb_retake');
     const beforeKey = `xetWrongPrior:${origin}|${account}|${resource}|${task}|uwb_retake`;
     const storedOld = key => worker.evaluate(async key=>{
       for(let i=0;i<100;i++) {
@@ -106,7 +106,6 @@ async page => {
       }
       throw Error('Expected wrong-question IDs not captured: '+key);
     },key);
-    await storedOld(beforeKey);
     wrong.push({id:'qs_new',task_id:task},{id:'qs_legacy',task_id:task});
     // The site's successful submit precedes result navigation and supplies its timestamp.
     await worker.evaluate(({origin,account,resource,task})=>chrome.storage.local.set({
@@ -120,10 +119,11 @@ async page => {
     const check = async (id,n) => badge(id).filter({hasText:new RegExp(`^错误次数：${n}$`)}).waitFor();
     await check('qs_old',2); await check('qs_new',1); await check('qs_same',4); await check('qs_unknown',1);
     const dialogCount = dialogs.length;
-    await badge('qs_legacy').click(); await check('qs_legacy','至少 1');
+    await badge('qs_same').click(); await check('qs_same',4);
+    assert(await badge('qs_legacy').count()===0,'Unverified question must not have a count');
     assert(dialogs.length===dialogCount && await fixture.locator('button.xet-wrong-count').count()===0,'Counts must be read-only');
-    await fixture.reload(); await check('qs_same',4); await check('qs_legacy','至少 1');
-    assert(await fixture.getByText(/次数未核实|已核对错/).count()===0,'Old wording remains visible');
+    await fixture.reload(); await check('qs_same',4);
+    assert(await fixture.getByText(/至少|次数未核实|已核对错/).count()===0,'An estimate or old wording remains visible');
     assert(await fixture.locator('.question-card').first().evaluate(card =>
       card.querySelector('[data-xet-original-question-number]').nextElementSibling?.className==='xet-wrong-count'),
     'Count is not immediately to the right of original number');
@@ -132,12 +132,20 @@ async page => {
     assert(await badge('qs_same').getAttribute('data-xet-mistake-id')==='qs_same','Chapter book did not use the same identity');
     await fixture.goto(origin+review); await check('qs_same',4);
     assert(await badge('qs_same').getAttribute('data-xet-mistake-id')==='qs_same','Readonly review did not use the same identity');
+    chapterWrong = 2;
+    await worker.evaluate(({origin,account,chapter,chapterTask})=>chrome.storage.local.set({
+      [`xetPracticeHistory:${origin}|${account}|uwb_chapter_retake`]:{version:1,resourceId:chapter,taskId:chapterTask,
+        joinId:'uwb_chapter_retake',hasAnswers:true,submittedAt:Date.now()}
+    }),{origin,account,chapter,chapterTask});
+    await check('qs_same',5);
+    await fixture.goto(origin+book); await check('qs_same',5);
+    assert(await badge('qs_legacy').count()===0,'Legacy record did not acquire a guessed count');
     await worker.evaluate(origin => chrome.storage.local.set({disabledSites:[origin]}),origin);
     await fixture.waitForFunction(()=>!document.querySelector('.xet-wrong-count'));
     assert(!errors.length,errors.join('; '));
     return {passed:true,checks:['read-only until explicit confirmation','removed only the exact matching simulated favorite',
       'personal totals override local history','same native ID and total in both lists and readonly review','reload is idempotent',
-      'clicks and old overrides cannot change a count','badge removed on disable']};
+      'only a new native counter changes the total','no guessed count before/after re-reading','badge removed on disable']};
   } finally {
     await worker.evaluate(async origin=>{
       for (const store of [chrome.storage.local,chrome.storage.sync]) {

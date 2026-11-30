@@ -106,7 +106,6 @@
     const labels = new Map();
     const badges = new Map(), countCache = new Map();
     let countJob = null, wrongBooks = null;
-    let baselineStarted = false, waitingForSheet = false;
     const reviewText = new Map();
     const autoRequested = new Set();
     const autoResults = new Map();
@@ -128,7 +127,7 @@
 
     function wrongCounts(context, current) {
       const api = modules.wrongAttemptCounts, history = modules.practiceHistoryData;
-      if (!api || !history || !context.account || !abort) return null;
+      if (!api || !history || !context.account || !abort || !context.questions.length) return null;
       const key = JSON.stringify([context.account, context.sourceId, context.questions.map(q => [q.id, q.taskId])]);
       const cached = countCache.get(key);
       if (cached?.until > Date.now()) return cached.result;
@@ -154,7 +153,8 @@
         } catch { result = { counts: new Map() }; }
         if (countJob !== job || current !== generation || job.signal.aborted || !started) return;
         countJob = null;
-        countCache.delete(key); countCache.set(key, { result, until: Date.now() + 120_000 });
+        countCache.delete(key);
+        countCache.set(key, { result, until: Date.now() + (result.counts.size === context.questions.length ? 120_000 : 15_000) });
         if (countCache.size > 12) countCache.delete(countCache.keys().next().value);
         schedule();
       })();
@@ -163,22 +163,19 @@
     function countBadge(owner, question, result, anchor, fallback) {
       const api = modules.wrongAttemptCounts;
       let badge = badges.get(owner);
-      if (!api || !question || !(anchor || fallback)) {
+      const count = api && question && result?.counts.get(api.keyOf(question.id, question.taskId || null));
+      if (!Number.isSafeInteger(count) || count < 1 || !(anchor || fallback)) {
         badge?.remove(); badges.delete(owner); return;
       }
-      const id = api.keyOf(question.id, question.taskId || null);
-      const verified = result?.counts.get(id);
-      const exact = result?.official?.has(id), shared = result?.shared?.has(question.id);
       if (!badge?.isConnected) {
         badge = document.createElement("span"); badge.className = "xet-wrong-count"; badges.set(owner, badge);
       }
       if (anchor && anchor.nextElementSibling !== badge) anchor.after(badge);
       else if (!anchor && fallback.firstElementChild !== badge) fallback.prepend(badge);
       if (badge.dataset.xetMistakeId !== question.id) badge.dataset.xetMistakeId = question.id;
-      const title = exact ? shared ? "按原站题目 ID 汇总不同练习的个人错误次数。" : "个人作答次数减去答对次数，来自原站解析。"
-        : "只显示已确认的错次；尚未核实全部来源或旧作答。";
+      const title = result.shared.has(question.id) ? "按原站题目 ID 汇总不同练习的个人错误次数。" : "个人作答次数减去答对次数，来自原站解析。";
       if (badge.title !== title) badge.title = title;
-      const text = `错误次数：${exact ? "" : "至少 "}${verified ?? 1}`;
+      const text = `错误次数：${count}`;
       if (badge.textContent !== text) badge.textContent = text;
     }
     function pruneBadges() {
@@ -192,7 +189,6 @@
     function clear() {
       generation++; abort?.abort(); abort = null;
       countJob = null;
-      baselineStarted = waitingForSheet = false;
       loading = pending = needsRetry = false; capturedJoin = "";
       autoRequested.clear(); autoResults.clear(); helperFinished = false;
       window.dispatchEvent(new Event(STOP_WATCH));
@@ -417,20 +413,8 @@
         if (!result?.ok || result.context?.key !== key) { needsRetry = true; restoreReviewText(); recognitionFailed(); return; }
         needsRetry = false;
         if (result.context.kind === "practice") {
-          const ctx = result.context;
-          if (ctx.account && !baselineStarted && !new URLSearchParams(location.search).has("xet_order_job")) {
-            waitingForSheet = ctx.blankSheet === null;
-            if (ctx.blankSheet === true) {
-              baselineStarted = true;
-              void modules.wrongAttemptCounts?.snapshotBefore(ctx, location.origin, storage, post, abort.signal, async () => {
-                const fresh = (await request({ type: "xet:question-order-context", key: ctx.key }))?.context;
-                return current === generation && routeKey() === ctx.key && fresh?.key === ctx.key &&
-                  fresh.account === ctx.account && fresh.taskId === ctx.taskId && fresh.joinId === ctx.joinId && fresh.blankSheet === true;
-              }).catch(() => {});
-            }
-          }
           const status = await capture(result.context, abort.signal, current);
-          if (current === generation) needsRetry = status === "failed" || waitingForSheet;
+          if (current === generation) needsRetry = status === "failed";
           if (status) await finishHelper(status);
         }
         else if (result.context.kind === "review") await renderReview(result.context, current);
@@ -447,7 +431,7 @@
       // Do not leave its first background animation frame parked indefinitely.
       if (helper && frame !== null && frame !== -1) { cancelAnimationFrame(frame); frame = null; }
       if (frame !== null) return;
-      if (capturedJoin && !waitingForSheet && routeKey() === key && !location.pathname.includes("/errbook/detail/") && (!helper || helperFinished)) return;
+      if (capturedJoin && routeKey() === key && !location.pathname.includes("/errbook/detail/") && (!helper || helperFinished)) return;
       // Inactive tabs can suspend animation frames indefinitely. The helper
       // reads metadata only and must not wait for a visible paint to proceed.
       if (helper) {
@@ -459,7 +443,7 @@
     }
     function storageChanged(changes, area) {
       if (["local", "sync"].includes(area) && Object.keys(changes).some(k => k.startsWith(`xetPracticeHistory:${location.origin}|`) ||
-        area === "local" && k.startsWith(`xetWrongPrior:${location.origin}|`) && (!k.endsWith(":result") || !countJob))) {
+        area === "local" && k.startsWith(`xetWrongPrior:${location.origin}|`) && k.endsWith(":result"))) {
         countCache.clear(); wrongBooks = null;
         countJob?.controller.abort(); countJob = null;
         if (key.includes("/errbook/")) schedule();
