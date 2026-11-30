@@ -105,7 +105,7 @@
     let abort = null, style = null, hint = null, restoreOrder = [];
     const labels = new Map();
     const badges = new Map(), countCache = new Map();
-    let countJob = null;
+    let countJob = null, wrongBooks = null;
     let baselineStarted = false, waitingForSheet = false;
     const reviewText = new Map();
     const autoRequested = new Set();
@@ -133,16 +133,25 @@
       const cached = countCache.get(key);
       if (cached?.until > Date.now()) return cached.result;
       if (countJob?.key === key) return cached?.result || null;
-      const job = { key, signal: abort.signal };
+      countJob?.controller.abort();
+      const controller = new AbortController();
+      const job = { key, controller, signal: AbortSignal.any([abort.signal, controller.signal]) };
       countJob = job;
       void (async () => {
         let result;
         try {
-          const records = await history.loadBoth(storage, syncStorage, location.origin, context.account);
+          const account = context.account;
+          const records = await history.loadBoth(storage, syncStorage, location.origin, account);
           if (job.signal.aborted) return;
-          result = await api.readCounts(records, context.sourceId, post, job.signal,
-            { storage, origin: location.origin, account: context.account }, context.questions);
-        } catch { result = { counts: new Map(), checked: 0, total: 0 }; }
+          let index = wrongBooks?.account === account && wrongBooks.until > Date.now() ? wrongBooks.index : null;
+          if (!index) {
+            index = await api.readBookIndex(post, job.signal);
+            if (job.signal.aborted) return;
+            wrongBooks = { account, index, until: Date.now() + (index.complete ? 120_000 : 15_000) };
+          }
+          result = await api.readSharedCounts(records, context.sourceId, context.questions, index, post, job.signal,
+            { storage, origin: location.origin, account });
+        } catch { result = { counts: new Map() }; }
         if (countJob !== job || current !== generation || job.signal.aborted || !started) return;
         countJob = null;
         countCache.delete(key); countCache.set(key, { result, until: Date.now() + 120_000 });
@@ -159,15 +168,17 @@
       }
       const id = api.keyOf(question.id, question.taskId || null);
       const verified = result?.counts.get(id);
+      const exact = result?.official?.has(id), shared = result?.shared?.has(question.id);
       if (!badge?.isConnected) {
         badge = document.createElement("span"); badge.className = "xet-wrong-count"; badges.set(owner, badge);
       }
       if (anchor && anchor.nextElementSibling !== badge) anchor.after(badge);
       else if (!anchor && fallback.firstElementChild !== badge) fallback.prepend(badge);
-      const title = result?.official?.has(id) ? "个人作答次数减去答对次数，来自原站解析。"
-        : verified ? "原站个人统计不可用，按已有作答记录统计。" : "已在错题本中，至少错过一次。";
+      if (badge.dataset.xetMistakeId !== question.id) badge.dataset.xetMistakeId = question.id;
+      const title = exact ? shared ? "按原站题目 ID 汇总不同练习的个人错误次数。" : "个人作答次数减去答对次数，来自原站解析。"
+        : "只显示已确认的错次；尚未核实全部来源或旧作答。";
       if (badge.title !== title) badge.title = title;
-      const text = `错误次数：${verified ?? 1}`;
+      const text = `错误次数：${exact ? "" : "至少 "}${verified ?? 1}`;
       if (badge.textContent !== text) badge.textContent = text;
     }
     function pruneBadges() {
@@ -449,7 +460,8 @@
     function storageChanged(changes, area) {
       if (["local", "sync"].includes(area) && Object.keys(changes).some(k => k.startsWith(`xetPracticeHistory:${location.origin}|`) ||
         area === "local" && k.startsWith(`xetWrongPrior:${location.origin}|`) && (!k.endsWith(":result") || !countJob))) {
-        countCache.clear(); countJob = null;
+        countCache.clear(); wrongBooks = null;
+        countJob?.controller.abort(); countJob = null;
         if (key.includes("/errbook/")) schedule();
       }
       if (area !== "local" || !cache.update(changes)) return;
@@ -483,7 +495,7 @@
     function stop() {
       if (!started) return;
       started = false; clear(); key = "";
-      cache.clear(); countCache.clear();
+      cache.clear(); countCache.clear(); wrongBooks = null;
       observer?.disconnect(); observer = null;
       clearInterval(timer); timer = null;
       if (frame !== null) cancelAnimationFrame(frame); frame = null;

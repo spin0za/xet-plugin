@@ -438,7 +438,9 @@ The project icon is derived from game content from *Age of Empires II: Definitiv
 
 ## 版本 / Version
 
-Current version: **1.32.25**
+Current version: **1.32.26**
+
+1.32.26：综合练习和分章练习中复用同一原站题目 ID 的错题，列表和单题详情统一显示跨练习总错次；部分历史无法核实时显示已确认的最少次数。
 
 1.32.25：答题卡跨题跳转按目标题定位，防止延迟加载的解析视频把落点挤到别的题。再次点题或手动滚动时立即停止旧定位。
 

@@ -128,5 +128,128 @@
     }
     return { counts, official, checked, total: byJoin.size };
   }
-  modules.wrongAttemptCounts = Object.freeze({ readCounts, submittedIds, snapshotBefore, keyOf, wrongIds });
+
+  // The comprehensive paper and its chapter papers reuse the same native
+  // question ID, but the site's incorrect counts are scoped to each practice.
+  // Never compare the stem, question number, or the ID of the question library.
+  async function readBookIndex(read, signal) {
+    const byQuestion = new Map(), books = new Map();
+    let complete = true, done = false;
+    const pageSize = 10;
+    function ingest(source, rows) {
+      if (!Array.isArray(rows) || rows.length > 2000) { complete = false; return; }
+      for (const row of rows) {
+        if (!valid(row?.id)) { complete = false; continue; }
+        if (!byQuestion.has(row.id)) byQuestion.set(row.id, new Map());
+        const sources = byQuestion.get(row.id);
+        if (!sources.has(source)) sources.set(source, new Set());
+        if (valid(row.task_id)) sources.get(source).add(row.task_id);
+      }
+    }
+    for (let page = 1; page <= 40 && !signal.aborted; page++) {
+      try {
+        const data = await read("/evaluation_wechat/error_question/list_classfy", { type: 1, page_index: page, page_size: pageSize }, signal);
+        const rows = data?.claasfy, size = data?.original_length ?? rows?.length;
+        if (!Array.isArray(rows) || !Number.isInteger(size) || size < rows.length || size > pageSize) break;
+        let added = 0;
+        for (const row of rows) {
+          if (!valid(row?.source_id) || !/^\d{1,20}$/.test(String(row.id)) ||
+              typeof row.id !== "string" && !Number.isSafeInteger(row.id)) { complete = false; continue; }
+          const key = keyOf(row.source_id, String(row.id));
+          if (!books.has(key)) { books.set(key, row); added++; }
+        }
+        if (size < pageSize) { done = true; break; }
+        if (rows.length && !added) break; // Repeated page, not a complete catalog.
+      } catch { break; }
+    }
+    const groups = [...books.values()];
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(3, groups.length) }, async () => {
+      while (next < groups.length && !signal.aborted) {
+        const book = groups[next++];
+        try {
+          const data = await read("/evaluation_wechat/error_question/get_all_question",
+            { type: 1, source_id: book.source_id, classfy_id: book.id }, signal);
+          ingest(book.source_id, data?.list);
+        } catch { complete = false; }
+      }
+    }));
+    return { byQuestion, complete: complete && done && !signal.aborted };
+  }
+
+  async function readSharedCounts(records, source, questions, index, read, signal, proof) {
+    const bySource = new Map(), shared = new Set(), lowerBound = new Set(), counts = new Map(), official = new Set();
+    const totals = new Map(questions.map(q => [q.id, 0]));
+    // A submission can appear in both the local and synced logs, or in more
+    // than one view. Never attribute its facts to two different exercises.
+    const joins = new Map();
+    for (const record of records) {
+      if (!valid(record.resourceId) || !valid(record.joinId) || record.hasAnswers === false) continue;
+      const old = joins.get(record.joinId);
+      if (old === null || old && (old.resourceId !== record.resourceId || old.taskId && record.taskId && old.taskId !== record.taskId)) {
+        joins.set(record.joinId, null);
+      } else if (!old || !old.taskId && record.taskId) joins.set(record.joinId, record);
+    }
+    const historyBySource = new Map();
+    const proofByQuestion = new Map(), cachedKeys = new Map();
+    for (const record of joins.values()) {
+      if (!record) continue;
+      if (!historyBySource.has(record.resourceId)) historyBySource.set(record.resourceId, []);
+      historyBySource.get(record.resourceId).push(record);
+      if (proof && (record.taskId === "" || valid(record.taskId))) {
+        cachedKeys.set(prefix(proof.origin, proof.account, record.resourceId, record.taskId, record.joinId) + ":result", record);
+      }
+    }
+    // A removed book row can still have confirmed historical wrong answers.
+    // Reuse saved results for that evidence; don't open or re-submit anything.
+    if (cachedKeys.size && !signal.aborted) {
+      let cached;
+      try { cached = await proof.storage.get([...cachedKeys.keys()]); } catch { cached = {}; }
+      for (const [cacheKey, record] of cachedKeys) {
+        if (!Array.isArray(cached[cacheKey])) continue;
+        for (const id of cached[cacheKey]) {
+          if (!totals.has(id) || index.byQuestion.get(id)?.has(record.resourceId)) continue;
+          if (!proofByQuestion.has(id)) proofByQuestion.set(id, new Map());
+          const sources = proofByQuestion.get(id);
+          if (!sources.has(record.resourceId)) sources.set(record.resourceId, new Set());
+          if (record.taskId) sources.get(record.resourceId).add(record.taskId);
+        }
+      }
+    }
+    for (const question of questions) {
+      const memberships = new Map([...(proofByQuestion.get(question.id) || []), ...(index.byQuestion.get(question.id) || [])]);
+      if (!memberships.has(source)) memberships.set(source, new Set(valid(question.taskId) ? [question.taskId] : []));
+      if (memberships.size > 1) shared.add(question.id);
+      if (!index.complete) lowerBound.add(question.id);
+      for (const [resource, tasks] of memberships) {
+        if (!bySource.has(resource)) bySource.set(resource, []);
+        bySource.get(resource).push({ id: question.id, taskId: tasks.size === 1 ? tasks.values().next().value : "", ambiguous: tasks.size > 1 });
+      }
+    }
+    const work = [...bySource];
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(2, work.length) }, async () => {
+      while (next < work.length && !signal.aborted) {
+        const [resource, items] = work[next++], history = historyBySource.get(resource) || [];
+        // Multiple tasks of ONE exercise are not independently additive stats.
+        // In that case count distinct saved submissions instead (a lower bound).
+        const tasks = new Set(history.map(record => record.taskId).filter(Boolean));
+        const usePaper = tasks.size <= 1 && items.every(q => !q.ambiguous);
+        const result = await readCounts(history, resource, read, signal, proof, usePaper ? items : []);
+        for (const q of items) {
+          const key = keyOf(q.id, usePaper ? q.taskId || null : null);
+          const count = result.counts.get(key);
+          totals.set(q.id, totals.get(q.id) + Math.max(1, count || 0));
+          if (!result.official.has(key) || !count) lowerBound.add(q.id);
+        }
+      }
+    }));
+    for (const { id, taskId } of questions) {
+      const key = keyOf(id, taskId || null);
+      counts.set(key, totals.get(id));
+      if (!lowerBound.has(id)) official.add(key);
+    }
+    return { counts, official, shared, lowerBound };
+  }
+  modules.wrongAttemptCounts = Object.freeze({ readCounts, readBookIndex, readSharedCounts, submittedIds, snapshotBefore, keyOf, wrongIds });
 })();

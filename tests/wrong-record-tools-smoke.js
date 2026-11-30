@@ -107,6 +107,59 @@ async function main() {
   },signal,proof,questions);
   assert.deepEqual(questions.map(q=>get(native.counts,q.id)),[1,2,1,2,0,1]);
   assert.equal(native.official.size,5); assert.equal(paths.length,2);
+
+  const full = 'wb_comprehensive', chapter = 'wb_chapter', uncovered = 'wb_unavailable';
+  const q = (id, task_id = '') => ({ id, task_id, content: 'same stem, not an identity key', question_library_id: 'shared_library' });
+  const rows = {
+    [full]: [q('qs_shared'), q('qs_unverified'), q('qs_only_full')],
+    [chapter]: [q('qs_shared', 'pt_chapter'), q('qs_only_chapter', 'pt_chapter')],
+    [uncovered]: [q('qs_unverified')],
+  };
+  const books = [{ source_id: full, id: 1 }, { source_id: chapter, id: 2 },
+    ...Array.from({ length: 8 }, (_, i) => ({ source_id: `wb_spare_${i}`, id: i + 3 })),
+    { source_id: uncovered, id: 11 }, { source_id: chapter, id: 12 }];
+  const bookReads = [];
+  const index = await stats.readBookIndex(async (url, body) => {
+    if (url.endsWith('/list_classfy')) {
+      assert.equal(body.type, 1); assert.equal(body.page_size, 10);
+      const claasfy = books.slice((body.page_index - 1) * 10, body.page_index * 10);
+      return { claasfy, original_length: claasfy.length };
+    }
+    assert.ok(url.endsWith('/get_all_question'));
+    bookReads.push(body.classfy_id);
+    return { list: rows[body.source_id] || [] };
+  }, signal);
+  assert.equal(index.complete, true);
+  assert.equal(bookReads.length, 12, 'Cross-source matching must reach later catalog pages');
+  assert.equal(index.byQuestion.get('qs_shared').size, 2, 'Duplicate groups from the same source must not add counts');
+  const history = [{ resourceId: full, taskId: 'pt_full', joinId: 'uwb_full', hasAnswers: true },
+    { resourceId: chapter, taskId: 'pt_chapter', joinId: 'uwb_chapter', hasAnswers: true }];
+  const readShared = async (url, body) => {
+    assert.ok(url.endsWith('/get_paper_question'));
+    if (body.practice_id === full) return { practice_list: [row('qs_shared', 2, 0), row('qs_unverified', 1, 0), row('qs_only_full', 1, 0)] };
+    assert.equal(body.practice_id, chapter);
+    return { practice_list: [row('qs_shared', 2, 1), row('qs_only_chapter', 1, 0)] };
+  };
+  const from = source => stats.readSharedCounts([...history, history[0]], source,
+    rows[source].map(x => ({ id: x.id, taskId: x.task_id })), index, readShared, signal, proof);
+  const combined = await from(full), singleChapter = await from(chapter);
+  const commonKey = stats.keyOf('qs_shared', null), chapterKey = stats.keyOf('qs_shared', 'pt_chapter');
+  assert.equal(combined.counts.get(commonKey), 3);
+  assert.equal(singleChapter.counts.get(chapterKey), 3, 'Use the same total regardless of the current source');
+  assert.ok(combined.official.has(commonKey) && singleChapter.official.has(chapterKey));
+  assert.equal(combined.counts.get(stats.keyOf('qs_only_full', null)), 1, 'Do not merge different IDs even with identical text and library');
+  assert.equal(combined.counts.get(stats.keyOf('qs_unverified', null)), 2, 'Each independently wrong source proves one wrong answer');
+  assert.ok(combined.lowerBound.has('qs_unverified'), 'Do not claim an exact result when a source has no verified stats');
+
+  const archived = {resourceId:'wb_archived', taskId:'pt_archived', joinId:'uwb_archived'};
+  values['xetWrongPrior:'+origin+'|user|wb_archived|pt_archived|uwb_archived:result'] = ['qs_shared'];
+  const extra = await stats.readSharedCounts([...history, archived], full, [{id:'qs_shared'}], index,
+    async (url, body) => {
+      if (body.practice_id === archived.resourceId) return { practice_list: [] };
+      return readShared(url, body);
+    }, signal, proof);
+  assert.equal(extra.counts.get(commonKey), 4, 'Previously verified wrong answers still count when the book row is gone');
+  assert.ok(extra.lowerBound.has('qs_shared'));
   console.log('wrong record tools: exact ID/task intersections, read-only preview, subtype and ambiguity guards, verified wrong counts and attempt deduplication passed');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

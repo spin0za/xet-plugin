@@ -3,10 +3,16 @@ async page => {
   if (!worker) throw Error('Fresh isolated profile with real extension required');
   const origin = 'https://wrong-record-tools.pc.xiaoe-tech.com', base = '/p/t_pc/pc_evaluation';
   const resource = 'wb_course_wrong_fixture', task = 'pt_wrong_fixture', account = 'user_fixture';
+  const chapter = 'wb_course_chapter_fixture', chapterTask = 'pt_chapter_fixture', chapterJoin = 'uwb_chapter_fixture';
   const record = base + '/practice_record?tab=1&subTab=0';
   const book = base + '/errbook/detail/123?tab=1&source_id=' + resource;
+  const chapterBook = base + '/errbook/detail/124?tab=1&source_id=' + chapter;
+  const review = base + '/errbook/practice/124?tab=1&readonly=1&question_id=qs_same&source_id=' + chapter;
   const orderKey = `xetQuestionOrder:${origin}|${resource}|${task}`;
   const seed = { [orderKey]: { version:1, ids:['qs_same','qs_unknown','qs_old','qs_new','qs_legacy'] } };
+  seed[`xetQuestionOrder:${origin}|${chapter}|${chapterTask}`] = {version:1,ids:['qs_same']};
+  seed[`xetPracticeHistory:${origin}|${account}|${chapterJoin}`] = {version:1,resourceId:chapter,taskId:chapterTask,
+    joinId:chapterJoin,hasAnswers:true,submittedAt:Date.now()};
   seed[`xetWrongPrior:${origin}|${account}|${resource}|${task}|uwb_three|qs_legacy`] = true; // Obsolete manual override.
   for (const joinId of ['uwb_one','uwb_two','uwb_three']) {
     seed[`xetPracticeHistory:${origin}|${account}|${joinId}`] = {version:1,resourceId:resource,taskId:task,
@@ -20,6 +26,7 @@ async page => {
   fixture.setDefaultTimeout(12000);
   const vue = await (await context.request.get('https://cdn.jsdelivr.net/npm/vue@2.7.16/dist/vue.min.js')).text();
   const wrong = [{id:'qs_same',task_id:task},{id:'qs_unknown',task_id:task},{id:'qs_old',task_id:task}];
+  const wrongChapter = [{id:'qs_same',task_id:chapterTask}];
   try {
     await worker.evaluate(seed => chrome.storage.local.set({...seed,disabledSites:[],keepAliveEnabled:false}),seed);
     await fixture.route(origin+'/**',async route => {
@@ -28,11 +35,12 @@ async page => {
         const payload = route.request().postDataJSON();
         const reply = data => route.fulfill({json:{code:0,data}});
         reads.push(path);
-        if (path.endsWith('/error_question/list_classfy')) return reply({claasfy:[{source_id:resource,id:123}]});
+        if (path.endsWith('/error_question/list_classfy')) return reply({claasfy:[{source_id:resource,id:123},{source_id:chapter,id:124}]});
         if (path.endsWith('/xe.qs.coll.list/1.0.0')) {
           return reply({total:1,list:[{resource_type:34,resource_id:resource,qs_count:favorite?3:2}]});
         }
         if (path.endsWith('/error_question/get_all_question')) {
+          if (payload.source_id===chapter && payload.classfy_id===124 && payload.type===1) return reply({list:wrongChapter});
           assert(payload.source_id===resource&&payload.classfy_id===123&&payload.type===1,'Wrong book queried');
           return reply({list:wrong});
         }
@@ -46,6 +54,7 @@ async page => {
           mutations.push(payload); favorite = false; return reply({});
         }
         if (path.endsWith('/practices/get_paper_question')) {
+          if (payload.join_id===chapterJoin) return reply({practice_list:[{id:'qs_same',stats:{user_total_count:2,user_correct_count:1}}]});
           assert(payload.join_id==='uwb_retake'&&payload.start===-1&&payload.end===-1,'Expected latest analysis paper');
           return reply({practice_list:[{id:'qs_old',stats:{user_total_count:2,user_correct_count:0}},
             {id:'qs_new',stats:{user_total_count:1,user_correct_count:0}},
@@ -62,11 +71,16 @@ async page => {
         throw Error('Unexpected endpoint '+path);
       }
       const isBook = path.includes('/errbook/detail/');
+      const isChapter = url.searchParams.get('source_id')===chapter;
       await route.fulfill({contentType:'text/html; charset=utf-8',body:`<!DOCTYPE html><meta charset="utf-8">
         <div id="app"></div><script>${vue}</script><script>
         window.USERID='${account}';
         new Vue(${path.includes('/practice_result/')?`{el:'#app',data:{resourceId:'${resource}',taskId:'${task}',join_id:'uwb_retake',resultPageData:{totalNum:2}},template:'<main class="practice-result"></main>'}`:
-        path.includes('/practice_sheet/')?`{el:'#app',data:{resourceId:'${resource}',taskId:'${task}',join_id:'uwb_retake',totalPracticeNum:2,answerSheetArray:[{hasAnswer:false},{hasAnswer:false}]},template:'<main class="practice-sheet"></main>'}`:isBook?`{el:'#app',data:{classifyId:123,sourceId:'${resource}',currentTab:1,loading:false,questionList:${JSON.stringify(wrong)}},
+        path.includes('/practice_sheet/')?`{el:'#app',data:{resourceId:'${resource}',taskId:'${task}',join_id:'uwb_retake',totalPracticeNum:2,answerSheetArray:[{hasAnswer:false},{hasAnswer:false}]},template:'<main class="practice-sheet"></main>'}`:
+        path.includes('/errbook/practice/')?`{el:'#app',name:'AnswerPage',data:{sourceId:'${chapter}',classifyId:'124',tab:1,isReadonly:true,isCollect:false,pageLoading:false,questionId:'qs_same',
+          questionList:${JSON.stringify(wrongChapter)},totalNum:1,answerSheetArray:[{answerIndex:1,text:"1"}]},
+          template:'<main class="errbook-practice"><aside><div class="answer-card__content__card__item"><span>1</span></div></aside><section class="all-questions-container"><div v-for="q in questionList" :key="q.id" class="question-wrapper"><div class="question-block__meta"><span class="question-block__index">1.</span><span>单选题</span></div></div></section></main>'}`:
+        isBook?`{el:'#app',data:{classifyId:${isChapter?124:123},sourceId:'${isChapter?chapter:resource}',currentTab:1,loading:false,questionList:${JSON.stringify(isChapter?wrongChapter:wrong)}},
           template:'<main class="errbook-detail-page"><div class="question-list"><article v-for="q in questionList" :key="q.id" class="question-card"><div class="card-body"><p class="card-content">{{q.id}}</p></div></article></div></main>'}`:
         `{el:'#app',name:'ErrbookTab',data:{activeSubTab:0,list:[{id:123,source_id:'${resource}'}],loading:false,noMore:true,pagination:{page:1,pageSize:10}},methods:{fetchList(){}},
           template:'<main class="practice-record-page"><section class="errbook-tab"><p>错题记录</p></section></main>'}`});
@@ -104,20 +118,26 @@ async page => {
     await fixture.goto(origin+book);
     const badge = id => fixture.locator(`[data-xet-question-order-id="${id}"] .xet-wrong-count`);
     const check = async (id,n) => badge(id).filter({hasText:new RegExp(`^错误次数：${n}$`)}).waitFor();
-    await check('qs_old',2); await check('qs_new',1); await check('qs_same',3); await check('qs_unknown',1);
+    await check('qs_old',2); await check('qs_new',1); await check('qs_same',4); await check('qs_unknown',1);
     const dialogCount = dialogs.length;
-    await badge('qs_legacy').click(); await check('qs_legacy',1);
+    await badge('qs_legacy').click(); await check('qs_legacy','至少 1');
     assert(dialogs.length===dialogCount && await fixture.locator('button.xet-wrong-count').count()===0,'Counts must be read-only');
-    await fixture.reload(); await check('qs_same',3); await check('qs_legacy',1);
+    await fixture.reload(); await check('qs_same',4); await check('qs_legacy','至少 1');
     assert(await fixture.getByText(/次数未核实|已核对错/).count()===0,'Old wording remains visible');
     assert(await fixture.locator('.question-card').first().evaluate(card =>
       card.querySelector('[data-xet-original-question-number]').nextElementSibling?.className==='xet-wrong-count'),
     'Count is not immediately to the right of original number');
+    assert(await badge('qs_same').getAttribute('data-xet-mistake-id')==='qs_same','Comprehensive book did not label shared identity');
+    await fixture.goto(origin+chapterBook); await check('qs_same',4);
+    assert(await badge('qs_same').getAttribute('data-xet-mistake-id')==='qs_same','Chapter book did not use the same identity');
+    await fixture.goto(origin+review); await check('qs_same',4);
+    assert(await badge('qs_same').getAttribute('data-xet-mistake-id')==='qs_same','Readonly review did not use the same identity');
     await worker.evaluate(origin => chrome.storage.local.set({disabledSites:[origin]}),origin);
     await fixture.waitForFunction(()=>!document.querySelector('.xet-wrong-count'));
     assert(!errors.length,errors.join('; '));
     return {passed:true,checks:['read-only until explicit confirmation','removed only the exact matching simulated favorite',
-      'personal totals override local history','reload is idempotent','clicks and old overrides cannot change a count','badge removed on disable']};
+      'personal totals override local history','same native ID and total in both lists and readonly review','reload is idempotent',
+      'clicks and old overrides cannot change a count','badge removed on disable']};
   } finally {
     await worker.evaluate(async origin=>{
       for (const store of [chrome.storage.local,chrome.storage.sync]) {
