@@ -125,9 +125,9 @@
   }
 
   async function readSharedCounts(records, source, questions, index, read, signal, proof) {
-    const bySource = new Map(), shared = new Set(), unresolved = new Set(), counts = new Map();
+    const bySource = new Map(), shared = new Set(), bookOnly = new Set(), unresolved = new Set(), counts = new Map();
     // An unread group could contain another copy. Never publish a partial sum.
-    if (!index.complete || signal.aborted) return { counts, shared };
+    if (!index.complete || signal.aborted) return { counts, shared, bookOnly };
     const totals = new Map(questions.map(q => [q.id, 0]));
     // A submission can appear in both the local and synced logs, or in more
     // than one view. Never attribute its facts to two different exercises.
@@ -186,8 +186,17 @@
         const tasks = new Set(history.map(record => record.taskId).filter(Boolean));
         const result = await analysisCounts(history, items.filter(q => !q.ambiguous && (q.taskId || tasks.size <= 1)), read, signal);
         for (const q of items) {
-          const count = result.get(keyOf(q.id, q.taskId || null));
-          if (!q.ambiguous && count > 0 && Number.isSafeInteger(totals.get(q.id) + count)) totals.set(q.id, totals.get(q.id) + count);
+          let count = result.get(keyOf(q.id, q.taskId || null));
+          // A native wrong-book entry counts once when we have no analysis for
+          // that exercise/task. This replaces missing stats; it is never added
+          // on top of a native counter or saved as a new mistake event.
+          const inWrongBook = resource === source || index.byQuestion.get(q.id)?.has(resource);
+          const hasAnalysis = history.some(r => !q.taskId || !r.taskId || r.taskId === q.taskId);
+          if (count === undefined && inWrongBook && !hasAnalysis) {
+            count = 1;
+            bookOnly.add(q.id);
+          }
+          if (count > 0 && Number.isSafeInteger(totals.get(q.id) + count)) totals.set(q.id, totals.get(q.id) + count);
           else unresolved.add(q.id);
         }
       }
@@ -195,7 +204,7 @@
     for (const { id, taskId } of questions) {
       if (!signal.aborted && !unresolved.has(id)) counts.set(keyOf(id, taskId || null), totals.get(id));
     }
-    return { counts, shared };
+    return { counts, shared, bookOnly };
   }
   modules.wrongAttemptCounts = Object.freeze({ readBookIndex, readSharedCounts, submittedIds, keyOf, wrongIds });
 })();

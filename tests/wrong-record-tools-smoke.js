@@ -90,16 +90,30 @@ async function main() {
     assert.equal(body.practice_id, chapter);
     return { practice_list: [row('qs_shared', 2, 1), row('qs_only_chapter', 1, 0)] };
   };
-  const from = source => stats.readSharedCounts([...history, history[0]], source,
+  const from = (source, records = history) => stats.readSharedCounts([...records, records[0]].filter(Boolean), source,
     rows[source].map(x => ({ id: x.id, taskId: x.task_id })), index, readShared, signal, proof);
   const combined = await from(full), singleChapter = await from(chapter);
   const commonKey = stats.keyOf('qs_shared', null), chapterKey = stats.keyOf('qs_shared', 'pt_chapter');
   assert.equal(combined.counts.get(commonKey), 3);
   assert.equal(singleChapter.counts.get(chapterKey), 3, 'Use the same total regardless of the current source');
   assert.equal(combined.counts.get(stats.keyOf('qs_only_full', null)), 1, 'Do not merge different IDs even with identical text and library');
-  for (const id of ['qs_unverified','qs_bad','qs_zero']) {
-    assert.equal(combined.counts.has(stats.keyOf(id, null)), false, 'Never present a floor, invalid counter, or zero contradicting the book');
+  const fallbackKey = stats.keyOf('qs_unverified', null);
+  assert.equal(combined.counts.get(fallbackKey), 2, 'One original-chapter wrong-book entry plus one official comprehensive error');
+  assert.equal(combined.bookOnly.has('qs_unverified'), true);
+  assert.equal(combined.bookOnly.has('qs_shared'), false);
+  assert.equal((await from(uncovered)).counts.get(fallbackKey), 2, 'The same sum is visible from the chapter without analysis');
+  assert.equal((await from(chapter, [])).counts.get(stats.keyOf('qs_only_chapter','pt_chapter')), 1, 'A standalone wrong-book entry counts once');
+  const chapterWithoutAnalysis = await from(chapter, [history[0]]);
+  assert.equal(chapterWithoutAnalysis.counts.get(chapterKey), 3, 'Repeated groups for one chapter still add only one');
+  assert.equal(chapterWithoutAnalysis.bookOnly.has('qs_shared'), true);
+  for (const id of ['qs_bad','qs_zero']) {
+    assert.equal(combined.counts.has(stats.keyOf(id, null)), false, 'Do not substitute 1 for an existing invalid analysis counter');
   }
+  const chapterNotLoading = await stats.readSharedCounts(history, full, [{id:'qs_shared'}], index, async (url, body) => {
+    if (body.practice_id === chapter) throw Error('Temporary error fetching known analysis');
+    return readShared(url, body);
+  }, signal, proof);
+  assert.equal(chapterNotLoading.counts.has(commonKey), false);
   const retryCalls = [];
   const newest = {...history[0],joinId:'uwb_newest',submittedAt:50};
   const retried = await stats.readSharedCounts([...history, newest], full, [{id:'qs_shared'}], index, async (url, body) => {
@@ -124,6 +138,6 @@ async function main() {
   const archivedExact = await stats.readSharedCounts([...history, archived], full, [{id:'qs_shared'}], index,
     async (url, body) => body.practice_id === archived.resourceId ? {practice_list:[row('qs_shared',3,1)]} : readShared(url, body), signal, proof);
   assert.equal(archivedExact.counts.get(commonKey), 5, 'A known archived source counts only after native cumulative statistics confirm it');
-  console.log('wrong record tools: exact ID/task intersections, read-only preview, scoped native counters, retries, deduplication and no guessed counts passed');
+  console.log('wrong record tools: exact ID/task intersections, native counter priority, one wrong-book count per source without analysis, retries and deduplication passed');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

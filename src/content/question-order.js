@@ -173,7 +173,8 @@
       if (anchor && anchor.nextElementSibling !== badge) anchor.after(badge);
       else if (!anchor && fallback.firstElementChild !== badge) fallback.prepend(badge);
       if (badge.dataset.xetMistakeId !== question.id) badge.dataset.xetMistakeId = question.id;
-      const title = result.shared.has(question.id) ? "按原站题目 ID 汇总不同练习的个人错误次数。" : "个人作答次数减去答对次数，来自原站解析。";
+      const title = result.bookOnly.has(question.id) ? "有解析的按原站统计；无解析的错题来源按 1 次计入。"
+        : result.shared.has(question.id) ? "按原站题目 ID 汇总不同练习的个人错误次数。" : "个人作答次数减去答对次数，来自原站解析。";
       if (badge.title !== title) badge.title = title;
       const text = `错误次数：${count}`;
       if (badge.textContent !== text) badge.textContent = text;

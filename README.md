@@ -438,7 +438,9 @@ The project icon is derived from game content from *Age of Empires II: Definitiv
 
 ## 版本 / Version
 
-Current version: **1.32.27**
+Current version: **1.32.28**
+
+1.32.28：同一道题在某份练习的原站错题本里有记录、但没有对应解析时，该练习按 1 次合并；有解析的练习仍采用原站个人错次，不重复计入。该规则不修改网站记录。
 
 1.32.27：移除错题次数的「至少」和默认猜值，只显示由原站个人作答总数减去答对数得到的精确总错次。打开错题页或有新交卷记录时重新读取；不再为估算次数采集交卷前的错题列表快照。
 
