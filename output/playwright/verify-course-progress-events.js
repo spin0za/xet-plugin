@@ -49,11 +49,15 @@ async(page)=>{
           const course=${JSON.stringify(course)};
           const post=async(path,data)=>(await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})).json();
           const Catalog={name:${JSON.stringify(unsupported?({camp:'CampCatalog',member:'MemberCatalog',column:'ColumnCatalog',big_column:'BigColumnCatalog'}[kind]||'OtherCatalog'):'CampProCatalog')},props:['reloadSwitch'],
-            data(){return{courseId:course,appId:'fixture',chapterList:[{chapter_id:'lesson',p_id:'0',chapter_title:'Original',study_status:0,learn_progress:0,unlock_state:0}],
+            data(){return{courseId:course,appId:'fixture',chapterList:[{chapter_id:'lesson',p_id:'chapter_finished',chapter_title:'Original',study_status:0,learn_progress:0,unlock_state:0}],
               catalogPageSize:50,lastPageSize:1,nextPageSize:1,currentItemPid:0,order_status:'asc',currentSubCourse:'',isOnlyShowWithRightsValue:false,
-              activeNames:['chapter'],isSearchShow:false,isPermission:true,isAvailable:true,isQuanzi:${Boolean(quanzi)},community_id:'community_fixture',
+              activeNames:['chapter'],isSearchShow:false,isFirstRequest:${kind!=='video'},isPermission:${kind!=='video'},isAvailable:${kind!=='video'},
+              lastStudyData:{resource_id:'current_lesson'},lastStudyResourceId:'current_lesson',lastStudyPId:'chapter_current',
+              isQuanzi:${Boolean(quanzi)},community_id:'community_fixture',
               apiMap:{getList:p=>post('/catalog',p),getLearnResource:p=>post('/last',p)}}},
-            watch:{reloadSwitch(){this.nativeReset('progress')}},
+            watch:{reloadSwitch(){this.nativeReset('progress')},lastStudyResourceId(){
+              if(${['video','audio'].includes(kind)})this.$nextTick(()=>{this.$el.scrollTop=0;window.scrollTo(0,0)});
+            }},
             methods:{nativeReset(reason){audit.native.push(reason);this.activeNames=[]},sort(){audit.native.push('sort')},filter(){audit.native.push('filter')},unlock(){audit.native.push('unlock')}},
             render(h){return h('div',{class:'catalog'},[h('div',{class:'rows'},this.chapterList.map(row=>h('span',{key:row.chapter_id,attrs:{id:'lesson'}},row.chapter_title+':'+row.learn_progress)))])}};
           const Owner={name:'CourseContentCatalog',props:['reloadSwitch'],computed:{courseInfo(){return{resource_type:${unsupported?5:50},resource_id:course,goods_status:5}},isHasPermission(){return model.permission}},
@@ -98,17 +102,24 @@ async(page)=>{
       stage='install';await fixture.waitForFunction(()=>window.__xetCourseProgress?.active);
       assert(await fixture.evaluate(()=>window.__xetCourseProgress.progressWatcherPatched),'Dedicated progress watcher was not patched');
       if(production)assert(await fixture.evaluate(()=>[...(getCatalog()._watchers||[]),...(getCatalog()._scope?.effects||[])].filter(w=>w.user).every(w=>!w.expression)), 'Production test did not erase watcher debug expressions');
-      await fixture.evaluate(()=>{
+      await fixture.evaluate(kind=>{
         const catalog=getCatalog();window.saved={catalog,rows:catalog.chapterList,row:catalog.chapterList[0],node:document.querySelector('#lesson'),frame:document.querySelector('#preview'),media:document.querySelector('#media')};
+        if(kind==='video'){
+          if(JSON.parse(window.__xetCourseProgress.permissionKey).slice(1,3).some(Boolean))throw Error('Did not capture initial false access flags');
+          catalog.isPermission=catalog.isAvailable=catalog.isFirstRequest=true;
+        }
         saved.media.pause=()=>audit.mediaCalls++;saved.media.play=()=>{audit.mediaCalls++;return Promise.resolve()};saved.media.load=()=>audit.mediaCalls++;
         window.scrollTo(0,300);document.querySelector('.catalog').scrollTop=150;saved.frame.contentWindow.scrollTo(0,450);
-      });
+      },kind);
       stage='completion';await fixture.locator('#complete').evaluate(el=>el.click());
-      await fixture.waitForFunction(()=>window.__xetCourseProgress.lastResult?.reason==='progress'&&!window.__xetCourseProgress.work);
+      await fixture.waitForFunction(()=>audit.native.includes('progress')||window.__xetCourseProgress.lastResult?.reason==='progress'&&!window.__xetCourseProgress.work);
       let state=await fixture.evaluate(()=>({audit,same:saved.catalog===getCatalog()&&saved.rows===getCatalog().chapterList&&saved.row===getCatalog().chapterList[0]&&saved.node===document.querySelector('#lesson')&&saved.frame===document.querySelector('#preview')&&saved.media===document.querySelector('#media'),
-        progress:saved.row.learn_progress,expanded:getCatalog().activeNames.join(),scroll:scrollY,inner:document.querySelector('.catalog').scrollTop,frame:saved.frame.contentWindow.scrollY,originalBus:Vue.prototype.$emit===originalEmit}));
+        status:saved.row.study_status,progress:saved.row.learn_progress,expanded:getCatalog().activeNames.join(),scroll:scrollY,inner:document.querySelector('.catalog').scrollTop,frame:saved.frame.contentWindow.scrollY,originalBus:Vue.prototype.$emit===originalEmit,
+        anchor:getCatalog().lastStudyResourceId,pid:getCatalog().lastStudyPId,latest:window.__xetCourseProgress.latestStudyResourceId}));
       assert(state.audit.reports===1&&state.audit.events===1&&state.audit.native.length===0,'Report/event flow was lost or completion rebuilt catalog: '+JSON.stringify(state));
-      assert(state.same&&state.progress===30&&state.expanded==='chapter'&&state.scroll===300&&state.inner===150&&state.frame===450&&state.audit.mediaCalls===0&&state.originalBus,'Content, preview, media or scrolling changed');
+      assert(state.same&&state.status===2&&state.progress===30&&state.expanded==='chapter'&&state.scroll===300&&state.inner===150&&state.frame===450&&state.audit.mediaCalls===0&&state.originalBus,'Content, preview, media or scrolling changed: '+JSON.stringify(state));
+      assert(state.latest==='lesson'&&(['video','audio'].includes(kind)?state.anchor==='current_lesson'&&state.pid==='chapter_current':state.anchor==='lesson'),
+        'Media must cache the newest learning ID for manual use without retargeting the native scroll markers');
       assert(previewLoads===1&&documents===1,'Preview or document reloaded');
       assert(calls.find(c=>c.path==='/catalog')?.body.community_id==='community_fixture','Catalog context omitted community id');
       checks.push('real Vue 2 watcher: asynchronous completion/report and other event listeners preserved; catalog, reading iframe, media and scroll identities unchanged');
@@ -152,6 +163,7 @@ async(page)=>{
       const previousResets=await fixture.evaluate(()=>audit.native.length);
       await fixture.evaluate(()=>getOuter().generation++);
       await fixture.waitForFunction(()=>window.__xetCourseProgress.active&&window.__xetCourseProgress.catalog===getCatalog()&&getCatalog()!==saved.catalog,null,{timeout:2000});
+      if(kind==='video')await fixture.evaluate(()=>{const c=getCatalog();c.isPermission=c.isAvailable=c.isFirstRequest=true;});
       await fixture.evaluate(()=>bus.$emit('catalogRefresh'));
       await fixture.waitForFunction(()=>getCatalog().chapterList[0].learn_progress===80&&!window.__xetCourseProgress.work);
       assert(await fixture.evaluate(count=>audit.native.length===count&&document.querySelector('#preview')===saved.frame&&document.querySelector('#media')===saved.media&&audit.created===1&&audit.destroyed===0,previousResets),'Remount lost the progress guard or rebuilt reading content');

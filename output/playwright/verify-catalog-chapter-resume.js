@@ -67,23 +67,24 @@ async page => {
       }
       const chapters=flags.map(f=>nativeChapter(...f));
       window.catalog={$options:{name:'CampProCatalog'},$children:chapters.map(c=>c.vm),$el:catalogEl,courseId:'course_fixture',appId:'app_fixture',
-        chapterList:chapters.map(c=>c.vm.chapterItem),activeNames:[],isPermission:false,isAvailable:false,lastStudyResourceId:'other_item',
+        chapterList:chapters.map(c=>c.vm.chapterItem),activeNames:[],isFirstRequest:false,isPermission:false,isAvailable:false,lastStudyResourceId:'other_item',
         apiMap:{getList:async()=>({code:0,data:{list:[]}}),getLearnResource:async()=>({code:0,data:{resource_id:'other_item'}})}};
       const owner={$refs:{CampProCatalog:catalog},$children:[catalog],courseInfo:{resource_type:50,resource_id:'course_fixture'},reload(){}};
       document.querySelector('#app').__vue__={$children:[owner]};
       chapters[0].toggle();
       </script>`});
     });
-    await fixture.goto(origin+'/p/t_pc/course_pc_detail/camp_pro/course_fixture');
+    await fixture.goto(origin+'/p/t_pc/course_pc_detail/audio/a_fixture?product_id=course_fixture');
     await fixture.bringToFront();
-    await fixture.waitForFunction(()=>window.__xetCourseProgress?.patchRevision===7);
-    await fixture.evaluate(()=>{catalog.isPermission=catalog.isAvailable=true;groups.long.clipOpen=true;});
+    await fixture.waitForFunction(()=>window.__xetCourseProgress?.patchRevision===8);
+    assert(await fixture.evaluate(()=>JSON.parse(__xetCourseProgress.permissionKey)[1]===false),'Did not model the live stale access snapshot');
+    await fixture.evaluate(()=>{catalog.isPermission=catalog.isAvailable=catalog.isFirstRequest=true;groups.long.clipOpen=true;});
     stage='long chapter';
     await open('long'); await waitMove('long',62);
     assert(await fixture.evaluate(()=>groups.long.reads.join(',')==='1,2'&&groups.automatic.positions.length===0&&played===0),
       'Opening the long chapter must only load its missing page and must not click a lesson');
-    assert(await fixture.evaluate(()=>JSON.parse(__xetCourseProgress.permissionKey)[1]===false&&
-      groups.long.$refs.infiniteList.closest('.el-collapse-item__wrap').clientHeight===0),'Did not model the live stale access snapshot and clipped wrapper');
+    assert(await fixture.evaluate(()=>groups.long.$refs.infiniteList.closest('.el-collapse-item__wrap').clientHeight===0),
+      'Did not model the clipped wrapper');
     await fixture.evaluate(()=>{groups.long.clipOpen=false;groups.long.$refs.infiniteList.closest('.el-collapse-item__wrap').style.height='';});
     await fixture.waitForFunction(()=>{const row=document.querySelector('#long [data-ordinal="62"]'),clip=groups.long.$refs.infiniteList;
       return row.getBoundingClientRect().top>=clip.getBoundingClientRect().top && row.getBoundingClientRect().bottom<=innerHeight;});
@@ -140,6 +141,25 @@ async page => {
     stage='no progress';
     await open('empty');await fixture.waitForFunction(()=>groups.empty.$children.length===6);
     assert(await fixture.evaluate(()=>groups.empty.positions.length===0&&played===0),'An unstarted chapter or a player was affected');
+    stage='quiet progress then manual reopening';
+    const before=await fixture.evaluate(()=>{
+      const g=groups.middle;
+      catalog.lastStudyResourceId='middle_section_36';
+      catalog.apiMap.getList=async()=>({code:0,data:{list:[{chapter_id:'middle_section_40',study_status:2}]}});
+      catalog.apiMap.getLearnResource=async()=>({code:0,data:{resource_id:'middle_section_40'}});
+      return {outer:scrollY,inner:g.$refs.infiniteList.scrollTop,positions:g.positions.length};
+    });
+    await fixture.evaluate(()=>window.__xetCourseProgress.refresh('progress'));
+    assert(await fixture.evaluate(({outer,inner,positions})=>{
+      const g=groups.middle;
+      return scrollY===outer&&g.$refs.infiniteList.scrollTop===inner&&g.positions.length===positions&&
+        g.chapterChildren.find(q=>q.ordinal===40).study_status===2&&catalog.lastStudyResourceId==='middle_section_36'&&
+        __xetCourseProgress.latestStudyResourceId==='middle_section_40';
+    },before),'Background progress or its latest-study update moved an open chapter');
+    await open('middle');
+    assert(await fixture.evaluate(n=>groups.middle.positions.length===n,before.positions),'Manual collapse must not scroll');
+    await open('middle'); await waitMove('middle',40);
+    checks.push('quiet media completion does not move an open chapter; only manual reopening uses the new completed lesson');
     assert(!errors.length,errors.join('; '));
     return {passed:true,checks};
   } catch(error) {

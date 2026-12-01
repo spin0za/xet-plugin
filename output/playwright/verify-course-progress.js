@@ -61,11 +61,13 @@ async(page)=>{
     await fixture.waitForTimeout((delay||0)+40);
     await fixture.waitForFunction(()=>globalThis.__xetCourseProgress.lastResult?.ok&& !globalThis.__xetCourseProgress.work);
     const result=await fixture.evaluate(()=>({reloads:nativeReloads,aux:auxVisible,status:originalLesson.study_status,progress:originalLesson.learn_progress,
-      unlock:originalLesson.unlock_state,total:header.progerss,last:catalog.lastStudyResourceId,pid:catalog.lastStudyPId,
+      unlock:originalLesson.unlock_state,total:header.progerss,last:catalog.lastStudyResourceId,pid:catalog.lastStudyPId,latest:__xetCourseProgress.latestStudyResourceId,
       same:catalog.chapterList===originalRows&&child.chapterChildren[0]===originalLesson&&document.querySelector('#lesson')===originalNode,
       title:originalLesson.chapter_title,active:catalog.activeNames,scroll:scrollY,inner:document.querySelector('.catalog-scroll').scrollTop}));
     assert(result.reloads===0&&result.aux>=1,`Native visibility refresh was not replaced, or other listener blocked: ${JSON.stringify(result)}`);
-    assert(result.status===2&&result.progress===75&&result.unlock===1&&result.total===42&&result.last==='video_one'&&result.pid==='chapter_one','Missing partial update');
+    const media=['video','audio'].includes(kind);
+    assert(result.status===2&&result.progress===75&&result.unlock===1&&result.total===42&&result.latest==='video_one'&&
+      result.last===(media?'old_video':'video_one')&&result.pid===(media?'old_chapter':'chapter_one'),'Missing partial update or retargeted a media catalog');
     assert(result.same&&result.title==='Original lesson'&&result.active.join()==='chapter_one'&&result.scroll===500&&result.inner===200,'UI state or native nodes changed');
     assert(calls.filter(c=>c.path==='/fixture/catalog').length===2,'Did not restrict reads to loaded root and child pages');
     checks.push('real MV3 + document visibility event: progress, completion, unlock and last study update; other visibility listener runs; rows, expansion and both scroll positions preserved');

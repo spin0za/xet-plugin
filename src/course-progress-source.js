@@ -2,7 +2,7 @@
   // Runs in MAIN with the native catalog and read APIs. Page type is only an
   // entry guard; the mounted catalog decides whether this adapter applies.
   function installCourseProgress(expectedPath, expectedUrl) {
-    const STATE = "__xetCourseProgress", STOP = "xet:course-progress-stop";
+    const STATE = "__xetCourseProgress", STOP = "xet:course-progress-stop", REVISION = 8;
     const ROUTE = /^\/p\/t_pc\/course_pc_detail\/(camp_pro|video|audio|document|image_text|camp|member|column|big_column)\/([\w-]+)\/?$/;
     const COURSE = /^(?:course_|c_)[\w-]+$/;
     const match = location.pathname.match(ROUTE), url = new URL(location.href);
@@ -66,14 +66,11 @@
       owner.courseInfo?.resource_type, owner.courseInfo?.resource_id]);
     const permissionKey = permissions();
     let state = window[STATE];
-    if (state?.active && state.adapterVersion === 2 && state.patchRevision === 7 && state.owner === owner && state.catalog === catalog &&
-        state.permissionKey !== permissionKey && !state.nativeReloaded) {
-      // Do not bless a permission/account change merely because our poll ran.
-      // First let a native reload (or the native prop watcher) revalidate it.
-      return { ok: false, reason: "permissions-changed" };
-    }
-    if (state?.active && state.adapterVersion === 2 && state.patchRevision === 7 && state.owner === owner && state.catalog === catalog && state.root === root &&
-        state.context === context && state.permissionKey === permissionKey && owner.reload === state.reload) {
+    const same = state?.active && state.adapterVersion === 2 && state.patchRevision === REVISION && state.owner === owner && state.catalog === catalog &&
+      state.root === root && state.context === context;
+    const verified = same && state.verifyPermissions();
+    if (same && !verified && !state.nativeReloaded) return { ok: false, reason: "permissions-changed" };
+    if (verified && owner.reload === state.reload) {
       state.path = expectedPath;
       state.tickCountdowns();
       if (state.progressPending) void state.refresh("progress");
@@ -83,7 +80,26 @@
     const original = owner.reload;
     const live = () => state.active && contextKey() === context && rootElement()?.__vue__ === root && !catalog._isDestroyed &&
       catalog.courseId === course && owner.$refs?.CampProCatalog === catalog && (!declaredCourse() || declaredCourse() === course);
-    const safe = () => live() && permissions() === permissionKey;
+    let awaitingInitialAccess = (catalog.isPermission !== true || catalog.isAvailable !== true) &&
+      (catalog.isFirstRequest === false || catalog.isListLoading === true || !catalog.chapterList.length);
+    function verifyPermissions() {
+      if (!live()) return false;
+      const current = permissions();
+      if (current === state.permissionKey) return true;
+      // Native initial catalog loading can fill in these two flags after the
+      // adapter mounts. Accept its loaded, granted directory once, but not an
+      // account, owner permission, or later directory access change.
+      if (!awaitingInitialAccess || catalog.isPermission !== true || catalog.isAvailable !== true ||
+          catalog.isListLoading || !catalog.chapterList.length) return false;
+      const initial = JSON.parse(state.permissionKey);
+      initial[1] = initial[2] = true;
+      if (JSON.stringify(initial) !== current) return false;
+      awaitingInitialAccess = false;
+      state.permissionKey = current;
+      return true;
+    }
+    const safe = verifyPermissions;
+    const mediaLesson = () => /\/(?:video|audio)\/[\w-]+\/?$/.test(location.pathname);
     const searching = () => Boolean(catalog.isSearchShow || outer?.isSearchActive);
     const set = (object, key, value) => {
       if (object[key] === value) return;
@@ -210,7 +226,7 @@
       for (let steps = 0; steps <= 8 && jumpLive(job); steps++) {
         const rows = vm.chapterChildren;
         if (!rows.length) return;
-        const preferred = catalog.lastStudyResourceId;
+        const preferred = (mediaLesson() ? state.latestStudyResourceId : null) ?? catalog.lastStudyResourceId;
         target = rows.find(row => preferred && row.chapter_id === preferred && completed(row));
         if (target) break;
         const first = Number(vm.lastPageSize), last = Number(vm.nextPageSize), total = Number(vm.catalogListTotalSize);
@@ -424,6 +440,11 @@
         jobs.push(async () => {
           const fresh = data(await bounded(catalog.apiMap.getLearnResource({ app_id: catalog.appId, course_id: catalog.courseId })));
           if (!valid() || typeof fresh.resource_id !== "string") return;
+          state.latestStudyResourceId = fresh.resource_id;
+          // In the player, lastStudyResourceId / lastStudyPId also name the
+          // native scroll targets. Leave the current lesson's targets alone;
+          // only a manually opened chapter consumes the newly read ID.
+          if (mediaLesson()) return;
           const last = {};
           const lastKeys = ["resource_id", "resource_type", "jump_url", "last_learn_course_name", "sub_course_id"];
           for (const key of lastKeys) {
@@ -464,7 +485,7 @@
       // this entry for the mounted course's whole lifetime, reusing the read
       // already started by capture, even if its result arrived before native.
       if (safe()) return state.visibilityWork || refresh();
-      if (live() && permissions() !== permissionKey) state.nativeReloaded = true;
+      if (live() && permissions() !== state.permissionKey) state.nativeReloaded = true;
       state.epoch++;
       return original.apply(this, args);
     }
@@ -475,7 +496,7 @@
       state.visibilityWork = refresh();
     }
     const restore = [];
-    state = { active: true, adapterVersion: 2, patchRevision: 7, root, catalog, owner, reload, refresh, tickCountdowns, path: expectedPath, course, context, permissionKey,
+    state = { active: true, adapterVersion: 2, patchRevision: REVISION, root, catalog, owner, reload, refresh, tickCountdowns, verifyPermissions, path: expectedPath, course, context, permissionKey,
       epoch: 0, work: null, visibilityWork: null, progressPending: false, nativeReloaded: false,
       stop() {
         state.active = false; state.epoch++; state.controller?.abort(); clearTimeout(state.countdownTimer); state.visibilityWork = null;
@@ -521,7 +542,7 @@
       const watcher = watchers[0], callback = watcher.cb;
       const quietProgress = function(...args) {
         if (safe()) return refresh("progress");
-        if (live() && permissions() !== permissionKey) state.nativeReloaded = true;
+        if (live() && permissions() !== state.permissionKey) state.nativeReloaded = true;
         state.epoch++;
         return callback.apply(this, args);
       };
