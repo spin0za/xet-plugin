@@ -24,6 +24,7 @@ const expectedScripts = [
   "src/content/practice-record-titles.js",
   "src/content/practice-history.js",
   "src/content/practice-undo.js",
+  "src/content/course-catalog-tab.js",
   "src/content/course-progress.js",
   "src/content/live-countdown.js",
   "src/content/live-entry.js",
@@ -77,6 +78,7 @@ assert.match(entry, /createTextSelectionController/);
 assert.match(entry, /createQuestionTypographyController/);
 assert.match(entry, /createQuestionOrderController/);
 assert.match(entry, /createPageTitleController/);
+assert.match(entry, /createCourseCatalogTabController/);
 assert.match(entry, /createAnalysisScrollController/);
 assert.match(entry, /createErrbookScrollController/);
 assert.match(entry, /createSiteAppearanceController/);

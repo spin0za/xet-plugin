@@ -438,7 +438,9 @@ The project icon is derived from game content from *Age of Empires II: Definitiv
 
 ## 版本 / Version
 
-Current version: **1.32.30**
+Current version: **1.32.31**
+
+1.32.31：打开或切换课程视频、音频小节时，播放器下方默认显示「目录」。同一小节仍可手动切换「详情」「评论」等原有标签。
 
 1.32.30：修复课程首次加载时权限数据晚到导致展开章节未定位的问题。长列表滚到第一节后，继续向上滚可回到外层页面；如果上方还有未加载的小节，则先加载上一页。
 

@@ -17,6 +17,7 @@ async function main() {
     errbookScroll: { createErrbookScrollController: controller },
     analysisActions: { createAnalysisActionsController: controller },
     practiceUndo: { createPracticeUndoController: controller },
+    courseCatalogTab: { createCourseCatalogTabController: controller },
     courseProgress: { createCourseProgressController: controller },
     liveCountdown: { createLiveCountdownController: controller },
     liveEntry: { createLiveEntryController: controller },
@@ -61,15 +62,16 @@ async function main() {
   };
   vm.runInNewContext(fs.readFileSync("src/content.js", "utf8"), context);
   await new Promise(setImmediate);
-  assert.equal(calls.start, 26);
+  const featureCount = 27;
+  assert.equal(calls.start, featureCount);
   storageListener({ siteAppearance: { newValue: "dark" } }, "local");
-  assert.equal(calls.start, 26, "appearance changes must not restart other features");
+  assert.equal(calls.start, featureCount, "appearance changes must not restart other features");
   storageListener({ disabledSites: { newValue: [topOrigin] } }, "local");
-  assert.equal(calls.stop, 26, "outer-page disable must stop every child feature");
+  assert.equal(calls.stop, featureCount, "outer-page disable must stop every child feature");
   storageListener({ disabledSites: { newValue: [] } }, "local");
-  assert.equal(calls.start, 52);
+  assert.equal(calls.start, 2 * featureCount);
   storageListener({ disabledSites: { newValue: [ownOrigin] } }, "local");
-  assert.equal(calls.stop, 52, "child-site disable must also remain effective");
+  assert.equal(calls.stop, 2 * featureCount, "child-site disable must also remain effective");
   storageListener({ disabledSites: { newValue: [] } }, "local");
   const otherFeatureStops = () => calls.stop - volumeCalls.stop;
   const previousOtherStops = otherFeatureStops();
