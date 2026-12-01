@@ -66,13 +66,13 @@
       owner.courseInfo?.resource_type, owner.courseInfo?.resource_id]);
     const permissionKey = permissions();
     let state = window[STATE];
-    if (state?.active && state.adapterVersion === 2 && state.patchRevision === 5 && state.owner === owner && state.catalog === catalog &&
+    if (state?.active && state.adapterVersion === 2 && state.patchRevision === 6 && state.owner === owner && state.catalog === catalog &&
         state.permissionKey !== permissionKey && !state.nativeReloaded) {
       // Do not bless a permission/account change merely because our poll ran.
       // First let a native reload (or the native prop watcher) revalidate it.
       return { ok: false, reason: "permissions-changed" };
     }
-    if (state?.active && state.adapterVersion === 2 && state.patchRevision === 5 && state.owner === owner && state.catalog === catalog && state.root === root &&
+    if (state?.active && state.adapterVersion === 2 && state.patchRevision === 6 && state.owner === owner && state.catalog === catalog && state.root === root &&
         state.context === context && state.permissionKey === permissionKey && owner.reload === state.reload) {
       state.path = expectedPath;
       state.tickCountdowns();
@@ -131,6 +131,132 @@
           : vm.chapterItem?.chapter_id === g.pid && vm.catalogOrder === g.order &&
             vm.subCourseId === g.sub && Number(vm.isOnlyShowWithRights) === g.rights);
     }
+
+    // Chapter opening is user-initiated. A native startup highlight, quiet
+    // progress refresh, or return to the tab must never move the directory.
+    let chapterJump = null;
+    const cancelChapterJump = () => { chapterJump?.controller.abort(); chapterJump = null; };
+    const expanded = id => Array.isArray(catalog.activeNames) && catalog.activeNames.includes(id);
+    const completed = row => row?.study_status === 2;
+    function jumpLive(job) {
+      const { vm, id } = job;
+      return chapterJump === job && safe() && !searching() && document.visibilityState === "visible" &&
+        location.href === job.url && vm.$el?.isConnected && !vm._isDestroyed && vm.chapterItem?.chapter_id === id &&
+        vm.catalogOrder === job.order && vm.subCourseId === job.sub && vm.isOnlyShowWithRights === job.rights &&
+        (!job.opened || expanded(id)) && performance.now() < job.deadline;
+    }
+    function nextPaint(signal) {
+      return new Promise(resolve => {
+        if (signal.aborted) { resolve(); return; }
+        const frame = requestAnimationFrame(finish);
+        function finish() {
+          cancelAnimationFrame(frame); signal.removeEventListener("abort", finish); resolve();
+        }
+        signal.addEventListener("abort", finish, { once: true });
+      });
+    }
+    async function waitForChapter(job, test) {
+      while (jumpLive(job)) {
+        const result = test();
+        if (result) return result;
+        await nextPaint(job.controller.signal);
+      }
+      return null;
+    }
+    async function loadChapterPage(vm, backwards) {
+      const step = backwards ? vm.lastPageLoadFn : vm.nextPageLoadFn, load = vm.loadCourseCatalogInfo;
+      if (typeof step !== "function" || typeof load !== "function") return false;
+      const fields = ["catalogPage", "lastPageSize", "nextPageSize", "isLoading", "lastPageLoadStatus", "nextPageLoadStatus"];
+      const before = fields.map(k => vm[k]), rows = vm.chapterChildren, length = rows.length;
+      let pending;
+      const capture = function(...args) {
+        pending = Promise.resolve(load.apply(this, args));
+        return pending;
+      };
+      try {
+        // The native page step doesn't return the loader's promise. Capture
+        // only this synchronous call; keep Vue's own paging and DOM updates.
+        vm.loadCourseCatalogInfo = capture;
+        try { step.call(vm); } finally { if (vm.loadCourseCatalogInfo === capture) vm.loadCourseCatalogInfo = load; }
+        if (!pending) return false;
+        await pending;
+        return vm.chapterChildren.length > length;
+      } catch {
+        // A failed native read may leave its paging flags in "loading".
+        // Only undo our step if no native rows were replaced or inserted.
+        if (!vm._isDestroyed && vm.chapterChildren === rows && rows.length === length) fields.forEach((k, i) => { vm[k] = before[i]; });
+        return false;
+      }
+    }
+    async function jumpToCompleted(job) {
+      const { vm, id } = job;
+      if (!await waitForChapter(job, () => {
+        if (!expanded(id)) return false;
+        job.opened = true;
+        return !vm.isLoading && (vm.chapterChildren.length > 0 || vm.listStatus === "none");
+      })) return;
+      let target;
+      // A chapter can already be mounted around the native last-study page.
+      // Use the existing pages, and ask for only missing pages of this chapter.
+      for (let steps = 0; steps <= 8 && jumpLive(job); steps++) {
+        const rows = vm.chapterChildren;
+        if (!rows.length) return;
+        const preferred = catalog.lastStudyResourceId;
+        target = rows.find(row => preferred && row.chapter_id === preferred && completed(row));
+        if (target) break;
+        const first = Number(vm.lastPageSize), last = Number(vm.nextPageSize), total = Number(vm.catalogListTotalSize);
+        if (first === 1 && last >= total && total > 0 || rows.length >= Number(vm.chapterItem.section_num || Infinity)) {
+          target = job.order === "desc" ? rows.find(completed) : rows.findLast(completed);
+          break;
+        }
+        if (steps === 8 || vm.isLoading || !Number.isInteger(first) || !Number.isInteger(last) || !Number.isInteger(total) ||
+            first < 1 || last < first || last > total || !(last < total || first > 1) ||
+            !await loadChapterPage(vm, last === total)) return;
+      }
+      if (!target) return;
+      const ready = await waitForChapter(job, () => {
+        const list = vm.$refs?.infiniteList;
+        const item = descendants(vm).find(child => child.sectionItem?.chapter_id === target.chapter_id)?.$el;
+        if (!list?.clientHeight || !item?.getBoundingClientRect || !list.contains(item)) return false;
+        const wrap = list.closest(".el-collapse-item__wrap");
+        // Element UI's opening transition clips the list until it reaches its
+        // native height. Don't scroll the outer page against that transition.
+        if (wrap && wrap.getBoundingClientRect().height + 1 < list.clientHeight) return false;
+        return { list, item };
+      });
+      if (!ready || !jumpLive(job)) return;
+      const { list, item } = ready;
+      const desired = list.scrollTop + item.getBoundingClientRect().top - list.getBoundingClientRect().top - list.clientTop - 8;
+      list.scrollTo({ top: Math.max(0, Math.min(desired, list.scrollHeight - list.clientHeight)), behavior: "instant" });
+      // Also reveal the row if the expanded list was below the window fold;
+      // nearest alignment leaves outer scrollers alone when already visible.
+      item.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    }
+    function chapterClick(event) {
+      const activation = event.type === "keyup" ? ["Enter", " "].includes(event.key) : event.button === 0;
+      if (!event.isTrusted || !activation || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !safe() || searching()) return;
+      const header = event.target.closest?.(".el-collapse-item__header");
+      const wrapper = header?.closest(".chapter_item_box");
+      if (!wrapper || !catalog.$el?.contains(wrapper)) return;
+      cancelChapterJump();
+      const vm = descendants(catalog).find(v => v.$el === wrapper && v.chapterItem?.chapter_id && Array.isArray(v.chapterChildren));
+      const id = vm?.chapterItem.chapter_id;
+      if (!id || expanded(id) || vm.isAvailable === false || vm.isPermission === false) return;
+      const job = { vm, id, url: location.href, order: vm.catalogOrder, sub: vm.subCourseId, rights: vm.isOnlyShowWithRights,
+        opened: false, controller: new AbortController(), deadline: performance.now() + 12_000 };
+      chapterJump = job;
+      void (async () => {
+        // The capture handler only observes intent; let the native click and
+        // its Vue watcher perform the actual chapter opening first.
+        try { await nextPaint(job.controller.signal); await jumpToCompleted(job); }
+        catch { /* An unavailable catalog must continue to behave natively. */ }
+        finally { if (chapterJump === job) cancelChapterJump(); }
+      })();
+    }
+    function chapterKeyIntent(event) {
+      if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " ", "Escape"].includes(event.key)) cancelChapterJump();
+    }
+    function chapterVisibility() { if (document.visibilityState !== "visible") cancelChapterJump(); }
     // Native descText is a cached Vue computed value: Date.now() alone cannot
     // invalidate it. Refresh just that section's label, not the catalog tree.
     const countdowns = new Map();
@@ -312,7 +438,7 @@
       state.visibilityWork = refresh();
     }
     const restore = [];
-    state = { active: true, adapterVersion: 2, patchRevision: 5, root, catalog, owner, reload, refresh, tickCountdowns, path: expectedPath, course, context, permissionKey,
+    state = { active: true, adapterVersion: 2, patchRevision: 6, root, catalog, owner, reload, refresh, tickCountdowns, path: expectedPath, course, context, permissionKey,
       epoch: 0, work: null, visibilityWork: null, progressPending: false, nativeReloaded: false,
       stop() {
         state.active = false; state.epoch++; state.controller?.abort(); clearTimeout(state.countdownTimer); state.visibilityWork = null;
@@ -326,6 +452,19 @@
         for (const [v, r] of countdowns) restoreCountdown(v, r);
       } };
     window[STATE] = state; owner.reload = reload;
+    document.addEventListener("click", chapterClick, true);
+    document.addEventListener("keyup", chapterClick, true);
+    for (const type of ["pointerdown", "wheel", "touchmove"]) document.addEventListener(type, cancelChapterJump, { capture: true, passive: true });
+    document.addEventListener("keydown", chapterKeyIntent, true);
+    document.addEventListener("visibilitychange", chapterVisibility);
+    restore.push(() => {
+      cancelChapterJump();
+      document.removeEventListener("click", chapterClick, true);
+      document.removeEventListener("keyup", chapterClick, true);
+      for (const type of ["pointerdown", "wheel", "touchmove"]) document.removeEventListener(type, cancelChapterJump, true);
+      document.removeEventListener("keydown", chapterKeyIntent, true);
+      document.removeEventListener("visibilitychange", chapterVisibility);
+    });
     // Native catalogRefresh changes this prop after document/image completion
     // and audio/video progress. Patch only its dedicated user watcher, not the
     // event bus, reporting methods, rendering watcher or manual catalog actions.

@@ -438,7 +438,9 @@ The project icon is derived from game content from *Age of Empires II: Definitiv
 
 ## 版本 / Version
 
-Current version: **1.32.28**
+Current version: **1.32.29**
+
+1.32.29：手动展开课程章节时，定位到该章上次学完的小节；没有对应的上次学习标记时，定位到课程顺序中最后一个「已学完」的小节。长章节复用原站分页，手动滚动可取消等待中的定位，不改变播放器或课程记录。
 
 1.32.28：同一道题在某份练习的原站错题本里有记录、但没有对应解析时，该练习按 1 次合并；有解析的练习仍采用原站个人错次，不重复计入。该规则不修改网站记录。
 
