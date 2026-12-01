@@ -438,7 +438,9 @@ The project icon is derived from game content from *Age of Empires II: Definitiv
 
 ## 版本 / Version
 
-Current version: **1.32.29**
+Current version: **1.32.30**
+
+1.32.30：修复课程首次加载时权限数据晚到导致展开章节未定位的问题。长列表滚到第一节后，继续向上滚可回到外层页面；如果上方还有未加载的小节，则先加载上一页。
 
 1.32.29：手动展开课程章节时，定位到该章上次学完的小节；没有对应的上次学习标记时，定位到课程顺序中最后一个「已学完」的小节。长章节复用原站分页，手动滚动可取消等待中的定位，不改变播放器或课程记录。
 

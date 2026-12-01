@@ -66,13 +66,13 @@
       owner.courseInfo?.resource_type, owner.courseInfo?.resource_id]);
     const permissionKey = permissions();
     let state = window[STATE];
-    if (state?.active && state.adapterVersion === 2 && state.patchRevision === 6 && state.owner === owner && state.catalog === catalog &&
+    if (state?.active && state.adapterVersion === 2 && state.patchRevision === 7 && state.owner === owner && state.catalog === catalog &&
         state.permissionKey !== permissionKey && !state.nativeReloaded) {
       // Do not bless a permission/account change merely because our poll ran.
       // First let a native reload (or the native prop watcher) revalidate it.
       return { ok: false, reason: "permissions-changed" };
     }
-    if (state?.active && state.adapterVersion === 2 && state.patchRevision === 6 && state.owner === owner && state.catalog === catalog && state.root === root &&
+    if (state?.active && state.adapterVersion === 2 && state.patchRevision === 7 && state.owner === owner && state.catalog === catalog && state.root === root &&
         state.context === context && state.permissionKey === permissionKey && owner.reload === state.reload) {
       state.path = expectedPath;
       state.tickCountdowns();
@@ -138,9 +138,18 @@
     const cancelChapterJump = () => { chapterJump?.controller.abort(); chapterJump = null; };
     const expanded = id => Array.isArray(catalog.activeNames) && catalog.activeNames.includes(id);
     const completed = row => row?.study_status === 2;
+    // Unlike the quiet refresh, chapter navigation starts after a native
+    // click. Vue can populate the catalog's access props after installation.
+    const chapterAvailable = vm => live() && !searching() && catalog.isPermission === true && catalog.isAvailable === true &&
+      vm?.isPermission === true && vm.isAvailable === true;
+    function chapterFor(el) {
+      const wrapper = el?.closest(".chapter_item_box");
+      if (!wrapper || !catalog.$el?.contains(wrapper)) return null;
+      return descendants(catalog).find(v => v.$el === wrapper && v.chapterItem?.chapter_id && Array.isArray(v.chapterChildren));
+    }
     function jumpLive(job) {
       const { vm, id } = job;
-      return chapterJump === job && safe() && !searching() && document.visibilityState === "visible" &&
+      return chapterJump === job && chapterAvailable(vm) && permissions() === job.permissions && document.visibilityState === "visible" &&
         location.href === job.url && vm.$el?.isConnected && !vm._isDestroyed && vm.chapterItem?.chapter_id === id &&
         vm.catalogOrder === job.order && vm.subCourseId === job.sub && vm.isOnlyShowWithRights === job.rights &&
         (!job.opened || expanded(id)) && performance.now() < job.deadline;
@@ -218,32 +227,35 @@
         const list = vm.$refs?.infiniteList;
         const item = descendants(vm).find(child => child.sectionItem?.chapter_id === target.chapter_id)?.$el;
         if (!list?.clientHeight || !item?.getBoundingClientRect || !list.contains(item)) return false;
-        const wrap = list.closest(".el-collapse-item__wrap");
-        // Element UI's opening transition clips the list until it reaches its
-        // native height. Don't scroll the outer page against that transition.
-        if (wrap && wrap.getBoundingClientRect().height + 1 < list.clientHeight) return false;
+        if (!list.getBoundingClientRect().height || !item.getBoundingClientRect().height) return false;
         return { list, item };
       });
       if (!ready || !jumpLive(job)) return;
       const { list, item } = ready;
-      const desired = list.scrollTop + item.getBoundingClientRect().top - list.getBoundingClientRect().top - list.clientTop - 8;
+      const box = list.getBoundingClientRect(), scale = box.height / (list.offsetHeight || list.clientHeight);
+      const desired = list.scrollTop + (item.getBoundingClientRect().top - box.top) / scale - list.clientTop - 8;
       list.scrollTo({ top: Math.max(0, Math.min(desired, list.scrollHeight - list.clientHeight)), behavior: "instant" });
-      // Also reveal the row if the expanded list was below the window fold;
-      // nearest alignment leaves outer scrollers alone when already visible.
-      item.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+      // Inner scrolling doesn't need to wait for the accordion's clip height.
+      // Only the outer reveal waits until the row isn't clipped by the wrap.
+      const reveal = await waitForChapter(job, () => {
+        if (!list.isConnected || !item.isConnected) return null;
+        const wrap = list.closest(".el-collapse-item__wrap")?.getBoundingClientRect();
+        const row = item.getBoundingClientRect();
+        return !wrap || row.top >= wrap.top - 1 && row.bottom <= wrap.bottom + 1;
+      });
+      if (reveal && jumpLive(job)) item.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
     }
     function chapterClick(event) {
       const activation = event.type === "keyup" ? ["Enter", " "].includes(event.key) : event.button === 0;
-      if (!event.isTrusted || !activation || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !safe() || searching()) return;
+      if (!event.isTrusted || !activation || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !live() || searching()) return;
       const header = event.target.closest?.(".el-collapse-item__header");
-      const wrapper = header?.closest(".chapter_item_box");
-      if (!wrapper || !catalog.$el?.contains(wrapper)) return;
+      const vm = chapterFor(header);
+      if (!vm) return;
       cancelChapterJump();
-      const vm = descendants(catalog).find(v => v.$el === wrapper && v.chapterItem?.chapter_id && Array.isArray(v.chapterChildren));
-      const id = vm?.chapterItem.chapter_id;
-      if (!id || expanded(id) || vm.isAvailable === false || vm.isPermission === false) return;
+      const id = vm.chapterItem.chapter_id;
+      if (expanded(id) || !chapterAvailable(vm)) return;
       const job = { vm, id, url: location.href, order: vm.catalogOrder, sub: vm.subCourseId, rights: vm.isOnlyShowWithRights,
-        opened: false, controller: new AbortController(), deadline: performance.now() + 12_000 };
+        permissions: permissions(), opened: false, controller: new AbortController(), deadline: performance.now() + 12_000 };
       chapterJump = job;
       void (async () => {
         // The capture handler only observes intent; let the native click and
@@ -252,6 +264,31 @@
         catch { /* An unavailable catalog must continue to behave natively. */ }
         finally { if (chapterJump === job) cancelChapterJump(); }
       })();
+    }
+    function chapterWheel(event) {
+      if (!event.isTrusted || !event.cancelable || event.defaultPrevented || event.deltaY >= 0 ||
+          Math.abs(event.deltaX) >= Math.abs(event.deltaY) || event.ctrlKey || event.metaKey || event.shiftKey || !live()) return;
+      const list = event.target.closest?.(".infinite-list");
+      if (!list?.clientHeight || list.scrollTop > 1 || list.scrollHeight <= list.clientHeight + 1) return;
+      const vm = chapterFor(list);
+      if (!chapterAvailable(vm) || vm.$refs?.infiniteList !== list || !expanded(vm.chapterItem.chapter_id)) return;
+      // A scroll-based native pager won't receive another scroll event at
+      // exactly scrollTop=0. Load the earlier page before leaving the chapter.
+      if (Number(vm.lastPageSize) > 1) {
+        event.preventDefault();
+        if (!vm.isLoading && vm.lastPageLoadStatus !== "loading") void loadChapterPage(vm, true);
+        return;
+      }
+      let outer = document.scrollingElement;
+      for (let el = list.parentElement; el && el !== outer; el = el.parentElement) {
+        if (el.scrollTop > 1 && ["auto", "scroll", "overlay"].includes(getComputedStyle(el).overflowY)) { outer = el; break; }
+      }
+      if (!outer || outer.scrollTop <= 1) return;
+      // Skip the accordion's programmatic-only overflow:hidden wrapper.
+      // Prevent wheel chaining for this event only, so it isn't applied twice.
+      event.preventDefault();
+      const unit = event.deltaMode === 1 ? parseFloat(getComputedStyle(list).lineHeight) || 16 : event.deltaMode === 2 ? outer.clientHeight : 1;
+      outer.scrollBy({ top: event.deltaY * unit, behavior: "instant" });
     }
     function chapterKeyIntent(event) {
       if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " ", "Escape"].includes(event.key)) cancelChapterJump();
@@ -438,7 +475,7 @@
       state.visibilityWork = refresh();
     }
     const restore = [];
-    state = { active: true, adapterVersion: 2, patchRevision: 6, root, catalog, owner, reload, refresh, tickCountdowns, path: expectedPath, course, context, permissionKey,
+    state = { active: true, adapterVersion: 2, patchRevision: 7, root, catalog, owner, reload, refresh, tickCountdowns, path: expectedPath, course, context, permissionKey,
       epoch: 0, work: null, visibilityWork: null, progressPending: false, nativeReloaded: false,
       stop() {
         state.active = false; state.epoch++; state.controller?.abort(); clearTimeout(state.countdownTimer); state.visibilityWork = null;
@@ -452,8 +489,10 @@
         for (const [v, r] of countdowns) restoreCountdown(v, r);
       } };
     window[STATE] = state; owner.reload = reload;
+    const catalogElement = catalog.$el;
     document.addEventListener("click", chapterClick, true);
     document.addEventListener("keyup", chapterClick, true);
+    catalogElement?.addEventListener("wheel", chapterWheel, { capture: true, passive: false });
     for (const type of ["pointerdown", "wheel", "touchmove"]) document.addEventListener(type, cancelChapterJump, { capture: true, passive: true });
     document.addEventListener("keydown", chapterKeyIntent, true);
     document.addEventListener("visibilitychange", chapterVisibility);
@@ -461,6 +500,7 @@
       cancelChapterJump();
       document.removeEventListener("click", chapterClick, true);
       document.removeEventListener("keyup", chapterClick, true);
+      catalogElement?.removeEventListener("wheel", chapterWheel, true);
       for (const type of ["pointerdown", "wheel", "touchmove"]) document.removeEventListener(type, cancelChapterJump, true);
       document.removeEventListener("keydown", chapterKeyIntent, true);
       document.removeEventListener("visibilitychange", chapterVisibility);

@@ -59,13 +59,15 @@ async page => {
         };
         vm.nextPageLoadFn=function(){if(this.nextPageLoadStatus==='loading')return;this.nextPageLoadStatus='loading';if(++this.nextPageSize>this.catalogListTotalSize){this.nextPageSize=this.catalogListTotalSize;this.nextPageLoadStatus='more';return;}this.catalogPage=this.nextPageSize;this.loadCourseCatalogInfo();};
         vm.lastPageLoadFn=function(){if(this.lastPageLoadStatus==='loading')return;this.lastPageLoadStatus='loading';this.catalogPage=--this.lastPageSize;this.loadCourseCatalogInfo('last');};
-        const toggle=()=>{if(eligible(id)){catalog.activeNames=catalog.activeNames.filter(x=>x!==id);wrap.hidden=true;}else{catalog.activeNames.push(id);wrap.hidden=false;if(!vm.chapterChildren.length)void vm.loadCourseCatalogInfo();}};
+        const toggle=()=>{if(eligible(id)){catalog.activeNames=catalog.activeNames.filter(x=>x!==id);wrap.hidden=true;}else{catalog.activeNames.push(id);wrap.hidden=false;
+          if(vm.clipOpen)wrap.style.height='0px';
+          if(!vm.chapterChildren.length)void vm.loadCourseCatalogInfo();}};
         header.addEventListener('click',toggle);header.addEventListener('keyup',e=>{if(e.key==='Enter')toggle();});
         groups[id]=vm;return {vm,toggle};
       }
       const chapters=flags.map(f=>nativeChapter(...f));
       window.catalog={$options:{name:'CampProCatalog'},$children:chapters.map(c=>c.vm),$el:catalogEl,courseId:'course_fixture',appId:'app_fixture',
-        chapterList:chapters.map(c=>c.vm.chapterItem),activeNames:[],isPermission:true,isAvailable:true,lastStudyResourceId:'other_item',
+        chapterList:chapters.map(c=>c.vm.chapterItem),activeNames:[],isPermission:false,isAvailable:false,lastStudyResourceId:'other_item',
         apiMap:{getList:async()=>({code:0,data:{list:[]}}),getLearnResource:async()=>({code:0,data:{resource_id:'other_item'}})}};
       const owner={$refs:{CampProCatalog:catalog},$children:[catalog],courseInfo:{resource_type:50,resource_id:'course_fixture'},reload(){}};
       document.querySelector('#app').__vue__={$children:[owner]};
@@ -74,12 +76,34 @@ async page => {
     });
     await fixture.goto(origin+'/p/t_pc/course_pc_detail/camp_pro/course_fixture');
     await fixture.bringToFront();
-    await fixture.waitForFunction(()=>window.__xetCourseProgress?.patchRevision===6);
+    await fixture.waitForFunction(()=>window.__xetCourseProgress?.patchRevision===7);
+    await fixture.evaluate(()=>{catalog.isPermission=catalog.isAvailable=true;groups.long.clipOpen=true;});
     stage='long chapter';
     await open('long'); await waitMove('long',62);
     assert(await fixture.evaluate(()=>groups.long.reads.join(',')==='1,2'&&groups.automatic.positions.length===0&&played===0),
       'Opening the long chapter must only load its missing page and must not click a lesson');
-    checks.push('82 lessons: loads second page and lands on last completed row; startup stays native');
+    assert(await fixture.evaluate(()=>JSON.parse(__xetCourseProgress.permissionKey)[1]===false&&
+      groups.long.$refs.infiniteList.closest('.el-collapse-item__wrap').clientHeight===0),'Did not model the live stale access snapshot and clipped wrapper');
+    await fixture.evaluate(()=>{groups.long.clipOpen=false;groups.long.$refs.infiniteList.closest('.el-collapse-item__wrap').style.height='';});
+    await fixture.waitForFunction(()=>{const row=document.querySelector('#long [data-ordinal="62"]'),clip=groups.long.$refs.infiniteList;
+      return row.getBoundingClientRect().top>=clip.getBoundingClientRect().top && row.getBoundingClientRect().bottom<=innerHeight;});
+    checks.push('82 lessons: current access can arrive after install, and a still-clipped accordion does not prevent inner alignment');
+    stage='wheel handoff at the first row';
+    await fixture.evaluate(()=>{
+      const list=groups.long.$refs.infiniteList;list.style.overscrollBehaviorY='contain';list.scrollTop=100;window.scrollTo(0,104);
+    });
+    await fixture.locator('#long .infinite-list').hover();
+    const outerBefore=await fixture.evaluate(()=>scrollY);
+    assert(outerBefore>=100,'The outer document must be scrolled for this regression');
+    await fixture.mouse.wheel(0,-65);
+    await fixture.waitForFunction(()=>groups.long.$refs.infiniteList.scrollTop<100);
+    assert(await fixture.evaluate(before=>scrollY===before,outerBefore),'Wheel must stay inside while the inner list can still scroll');
+    await fixture.evaluate(()=>{groups.long.$refs.infiniteList.scrollTop=0;});
+    await fixture.mouse.wheel(0,-75);
+    await fixture.waitForFunction(before=>scrollY<before,outerBefore);
+    assert(await fixture.evaluate(before=>groups.long.$refs.infiniteList.scrollTop===0&&scrollY===Math.max(0,before-75),outerBefore),
+      'Wheel at the first lesson must continue up the outer page exactly once');
+    checks.push('inner wheel travel is native; at the first lesson the same upward gesture moves the outer page');
     await open('long');
     await fixture.evaluate(()=>{catalog.lastStudyResourceId='long_section_56';});
     stage='native last completed marker';
