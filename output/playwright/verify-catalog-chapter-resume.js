@@ -76,7 +76,7 @@ async page => {
     });
     await fixture.goto(origin+'/p/t_pc/course_pc_detail/audio/a_fixture?product_id=course_fixture');
     await fixture.bringToFront();
-    await fixture.waitForFunction(()=>window.__xetCourseProgress?.patchRevision===8);
+    await fixture.waitForFunction(()=>window.__xetCourseProgress?.patchRevision===9);
     assert(await fixture.evaluate(()=>JSON.parse(__xetCourseProgress.permissionKey)[1]===false),'Did not model the live stale access snapshot');
     await fixture.evaluate(()=>{catalog.isPermission=catalog.isAvailable=catalog.isFirstRequest=true;groups.long.clipOpen=true;});
     stage='long chapter';

@@ -2,7 +2,7 @@
   // Runs in MAIN with the native catalog and read APIs. Page type is only an
   // entry guard; the mounted catalog decides whether this adapter applies.
   function installCourseProgress(expectedPath, expectedUrl) {
-    const STATE = "__xetCourseProgress", STOP = "xet:course-progress-stop", REVISION = 8;
+    const STATE = "__xetCourseProgress", STOP = "xet:course-progress-stop", REVISION = 9;
     const ROUTE = /^\/p\/t_pc\/course_pc_detail\/(camp_pro|video|audio|document|image_text|camp|member|column|big_column)\/([\w-]+)\/?$/;
     const COURSE = /^(?:course_|c_)[\w-]+$/;
     const match = location.pathname.match(ROUTE), url = new URL(location.href);
@@ -72,6 +72,7 @@
     if (same && !verified && !state.nativeReloaded) return { ok: false, reason: "permissions-changed" };
     if (verified && owner.reload === state.reload) {
       state.path = expectedPath;
+      state.syncNativeLocations();
       state.tickCountdowns();
       if (state.progressPending) void state.refresh("progress");
       return { ok: true };
@@ -310,6 +311,58 @@
       if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " ", "Escape"].includes(event.key)) cancelChapterJump();
     }
     function chapterVisibility() { if (document.visibilityState !== "visible") cancelChapterJump(); }
+
+    // Native media catalog loads also position both panes independently of
+    // reloadSwitch. In particular a child emits scrollLocationToList even
+    // when its own auto-position flag is false. Gate these two native helpers,
+    // not scrollTop or the separate native previous-page scroll compensation.
+    const locationGuards = new Map(), locationConstructors = new Map(), locationListeners = new Map();
+    function ownsChapter(vm) {
+      for (let parent = vm?.$parent; parent; parent = parent.$parent) if (parent === catalog) return vm;
+      return null;
+    }
+    function stopLocationObserver(vm) {
+      const observer = vm.scrollLocationObser;
+      if (typeof observer?.disconnect !== "function") return;
+      observer.disconnect();
+      if (vm.scrollLocationObser === observer) vm.scrollLocationObser = null;
+    }
+    function guardNativeLocation(object, key, ownerOf) {
+      const original = object?.[key];
+      if (typeof original !== "function") return null;
+      const wrapped = function(...args) {
+        const vm = mediaLesson() && live() && ownerOf(this);
+        if (vm) { stopLocationObserver(vm); return; }
+        return original.apply(this, args);
+      };
+      object[key] = wrapped;
+      return { original, wrapped, undo() { if (object[key] === wrapped) object[key] = original; } };
+    }
+    function syncNativeLocations() {
+      if (!live() || !mediaLesson()) return;
+      if (!locationGuards.has(catalog)) locationGuards.set(catalog, guardNativeLocation(catalog, "scrollLocationToList", () => catalog));
+      const rootGuard = locationGuards.get(catalog);
+      if (rootGuard) stopLocationObserver(catalog);
+      const chapters = new Set(descendants(catalog).filter(vm => vm.chapterItem?.chapter_id &&
+        Array.isArray(vm.chapterChildren) && !vm._isDestroyed));
+      for (const [vm, guard] of locationGuards) if (vm !== catalog && !chapters.has(vm)) { guard?.undo(); locationGuards.delete(vm); }
+      for (const [listener, record] of locationListeners) if (!chapters.has(record.vm)) { record.undo(); locationListeners.delete(listener); }
+      for (const vm of chapters) {
+        if (!locationGuards.has(vm)) locationGuards.set(vm, guardNativeLocation(vm, "scrollLocationToItem", ownsChapter));
+        if (locationGuards.get(vm)) stopLocationObserver(vm);
+        const methods = vm.constructor?.options?.methods;
+        if (methods && !locationConstructors.has(methods)) {
+          locationConstructors.set(methods, guardNativeLocation(methods, "scrollLocationToItem", ownsChapter));
+        }
+        // Vue 2's mounted child listener holds an invoker for the earlier
+        // bound method. Update only that exact callback, not the event bus.
+        const listener = vm.$listeners?.scrollLocationToList;
+        if (rootGuard && (listener?.fns === rootGuard.original || listener?.fns === rootGuard.wrapped) && !locationListeners.has(listener)) {
+          listener.fns = rootGuard.wrapped;
+          locationListeners.set(listener, { vm, undo() { if (listener.fns === rootGuard.wrapped) listener.fns = rootGuard.original; } });
+        }
+      }
+    }
     // Native descText is a cached Vue computed value: Date.now() alone cannot
     // invalidate it. Refresh just that section's label, not the catalog tree.
     const countdowns = new Map();
@@ -496,7 +549,7 @@
       state.visibilityWork = refresh();
     }
     const restore = [];
-    state = { active: true, adapterVersion: 2, patchRevision: REVISION, root, catalog, owner, reload, refresh, tickCountdowns, verifyPermissions, path: expectedPath, course, context, permissionKey,
+    state = { active: true, adapterVersion: 2, patchRevision: REVISION, root, catalog, owner, reload, refresh, tickCountdowns, verifyPermissions, syncNativeLocations, path: expectedPath, course, context, permissionKey,
       epoch: 0, work: null, visibilityWork: null, progressPending: false, nativeReloaded: false,
       stop() {
         state.active = false; state.epoch++; state.controller?.abort(); clearTimeout(state.countdownTimer); state.visibilityWork = null;
@@ -510,6 +563,12 @@
         for (const [v, r] of countdowns) restoreCountdown(v, r);
       } };
     window[STATE] = state; owner.reload = reload;
+    syncNativeLocations();
+    restore.push(() => {
+      for (const record of locationListeners.values()) record.undo();
+      for (const guard of [...locationGuards.values(), ...locationConstructors.values()]) guard?.undo();
+      locationListeners.clear(); locationGuards.clear(); locationConstructors.clear();
+    });
     const catalogElement = catalog.$el;
     document.addEventListener("click", chapterClick, true);
     document.addEventListener("keyup", chapterClick, true);
@@ -557,7 +616,7 @@
       .map(row => [row.chapter_id, row.resource_type, row.alive_status, row.alive_start_time].join(":")).join("|"), () => {
       // Wait for newly loaded rows' section components to mount in Vue's
       // current flush. No polling delay and no replacement of native rows.
-      void (async () => { await Promise.resolve(); if (state.active) tickCountdowns(); })();
+      void (async () => { await Promise.resolve(); if (state.active) { syncNativeLocations(); tickCountdowns(); } })();
     }));
     if (typeof catalog.$once === "function" && typeof catalog.$off === "function") {
       const detached = () => {
