@@ -2,7 +2,7 @@
   // Runs in MAIN with the native catalog and read APIs. Page type is only an
   // entry guard; the mounted catalog decides whether this adapter applies.
   function installCourseProgress(expectedPath, expectedUrl) {
-    const STATE = "__xetCourseProgress", STOP = "xet:course-progress-stop", REVISION = 9;
+    const STATE = "__xetCourseProgress", STOP = "xet:course-progress-stop", REVISION = 10;
     const ROUTE = /^\/p\/t_pc\/course_pc_detail\/(camp_pro|video|audio|document|image_text|camp|member|column|big_column)\/([\w-]+)\/?$/;
     const COURSE = /^(?:course_|c_)[\w-]+$/;
     const match = location.pathname.match(ROUTE), url = new URL(location.href);
@@ -73,6 +73,7 @@
     if (verified && owner.reload === state.reload) {
       state.path = expectedPath;
       state.syncNativeLocations();
+      state.syncLessonJump();
       state.tickCountdowns();
       if (state.progressPending) void state.refresh("progress");
       return { ok: true };
@@ -312,6 +313,88 @@
     }
     function chapterVisibility() { if (document.visibilityState !== "visible") cancelChapterJump(); }
 
+    // A user-selected lesson can open a new document (notably audio). Carry
+    // just the intended row in the tab, then wait for the native catalog to
+    // render it. Never use the playback/progress notification as intent.
+    const lessonMark = "xet:catalog-lesson-click", lessonTTL = 30_000;
+    let lessonMemory = null, lessonJump = null;
+    function readLessonMark() {
+      try { return sessionStorage.getItem(lessonMark) || lessonMemory; } catch { return lessonMemory; }
+    }
+    function writeLessonMark(raw) {
+      lessonMemory = raw;
+      try { if (raw) sessionStorage.setItem(lessonMark, raw); else sessionStorage.removeItem(lessonMark); } catch { /* Same-document fallback. */ }
+    }
+    function cancelLessonJump(raw = readLessonMark()) {
+      lessonJump?.abort(); lessonJump = null;
+      if (raw && readLessonMark() === raw) writeLessonMark(null);
+    }
+    function onLessonClick(event) {
+      if (!live() || !event.isTrusted || event.defaultPrevented || event.button !== 0 ||
+          event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      const row = event.target.closest?.(".section_item_box");
+      if (!row || !catalog.$el?.contains(row)) return;
+      const vm = row.__vue__?.sectionItem && row.__vue__.$el === row ? row.__vue__ :
+        descendants(catalog).find(child => child.$el === row && child.sectionItem);
+      const id = vm?.sectionItem?.chapter_id;
+      if (!/^[\w-]+$/.test(id || "")) return;
+      const from = location.pathname.replace(/\/$/, "");
+      cancelLessonJump();
+      if (!mediaLesson() || from.split("/").at(-1) !== id) writeLessonMark(JSON.stringify({ course, from, id, expires: Date.now() + lessonTTL }));
+    }
+    function keepLessonVisible(box, row) {
+      if (!box?.contains(row) || box.scrollHeight <= box.clientHeight + 1) return;
+      const rect = box.getBoundingClientRect(), item = row.getBoundingClientRect();
+      const scale = rect.height / box.offsetHeight;
+      if (!scale) return;
+      const top = rect.top + box.clientTop * scale, bottom = top + box.clientHeight * scale;
+      const delta = item.top < top - 1 ? item.top - top : item.bottom > bottom + 1 ? item.bottom - bottom : 0;
+      if (delta) box.scrollTo({ top: box.scrollTop + delta / scale, behavior: "instant" });
+    }
+    function syncLessonJump() {
+      if (lessonJump || !live() || document.visibilityState !== "visible") return;
+      const raw = readLessonMark();
+      if (!raw) return;
+      let mark;
+      try { mark = JSON.parse(raw); } catch { /* Discard invalid session data. */ }
+      const path = location.pathname.replace(/\/$/, "");
+      const target = mark && mediaLesson() && path.split("/").at(-1) === mark.id;
+      if (!mark || mark.course !== course || !(mark.expires > Date.now()) || !target && mark.from !== path) {
+        cancelLessonJump(raw); return;
+      }
+      if (!target || mark.from === path) return;
+      const controller = new AbortController(); lessonJump = controller;
+      void (async () => {
+        let previous;
+        try {
+          while (!controller.signal.aborted && live() && location.pathname.replace(/\/$/, "") === path && Date.now() < mark.expires) {
+            await nextPaint(controller.signal);
+            if (controller.signal.aborted || !live() || location.pathname.replace(/\/$/, "") !== path) break;
+            const video = window.__xetVideoNavigation;
+            if (catalog.isListLoading || searching() || document.visibilityState !== "visible" ||
+                video?.active && (video.loading || video.hidden)) { previous = null; continue; }
+            const row = descendants(catalog).find(vm => vm.sectionItem?.chapter_id === mark.id && !vm._isDestroyed)?.$el;
+            const list = row?.closest(".infinite-list");
+            const wrapper = list?.closest(".el-collapse-item__wrap");
+            if (!row?.isConnected || !row.getBoundingClientRect().height || list && !list.clientHeight ||
+                wrapper && wrapper.getBoundingClientRect().bottom + 1 < list.getBoundingClientRect().bottom) { previous = null; continue; }
+            // Wait for the same rendered row over two frames, after native
+            // mounting and the local video player's scroll restoration.
+            if (previous !== row) { previous = row; continue; }
+            keepLessonVisible(list, row);
+            const outerBox = catalog.$refs?.catalogBox;
+            if (outerBox !== list) keepLessonVisible(outerBox, row);
+            break;
+          }
+        } catch { /* Navigation and playback remain native if the shape changes. */ }
+        finally { if (lessonJump === controller) cancelLessonJump(raw); }
+      })();
+    }
+    function lessonInput(event) { if (event.isTrusted) cancelLessonJump(); }
+    function lessonKey(event) {
+      if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " ", "Escape"].includes(event.key)) lessonInput(event);
+    }
+
     // Native media catalog loads also position both panes independently of
     // reloadSwitch. In particular a child emits scrollLocationToList even
     // when its own auto-position flag is false. Gate these two native helpers,
@@ -549,7 +632,7 @@
       state.visibilityWork = refresh();
     }
     const restore = [];
-    state = { active: true, adapterVersion: 2, patchRevision: REVISION, root, catalog, owner, reload, refresh, tickCountdowns, verifyPermissions, syncNativeLocations, path: expectedPath, course, context, permissionKey,
+    state = { active: true, adapterVersion: 2, patchRevision: REVISION, root, catalog, owner, reload, refresh, tickCountdowns, verifyPermissions, syncNativeLocations, syncLessonJump, path: expectedPath, course, context, permissionKey,
       epoch: 0, work: null, visibilityWork: null, progressPending: false, nativeReloaded: false,
       stop() {
         state.active = false; state.epoch++; state.controller?.abort(); clearTimeout(state.countdownTimer); state.visibilityWork = null;
@@ -564,6 +647,7 @@
       } };
     window[STATE] = state; owner.reload = reload;
     syncNativeLocations();
+    syncLessonJump();
     restore.push(() => {
       for (const record of locationListeners.values()) record.undo();
       for (const guard of [...locationGuards.values(), ...locationConstructors.values()]) guard?.undo();
@@ -576,8 +660,21 @@
     for (const type of ["pointerdown", "wheel", "touchmove"]) document.addEventListener(type, cancelChapterJump, { capture: true, passive: true });
     document.addEventListener("keydown", chapterKeyIntent, true);
     document.addEventListener("visibilitychange", chapterVisibility);
+    document.addEventListener("click", onLessonClick, true);
+    document.addEventListener("keydown", lessonKey, true);
+    for (const type of ["pointerdown", "wheel", "touchmove"]) document.addEventListener(type, lessonInput, { capture: true, passive: true });
+    document.addEventListener("visibilitychange", syncLessonJump);
+    window.navigation?.addEventListener("currententrychange", syncLessonJump);
+    window.addEventListener("popstate", syncLessonJump);
     restore.push(() => {
       cancelChapterJump();
+      lessonJump?.abort(); lessonJump = null;
+      document.removeEventListener("click", onLessonClick, true);
+      document.removeEventListener("keydown", lessonKey, true);
+      for (const type of ["pointerdown", "wheel", "touchmove"]) document.removeEventListener(type, lessonInput, true);
+      document.removeEventListener("visibilitychange", syncLessonJump);
+      window.navigation?.removeEventListener("currententrychange", syncLessonJump);
+      window.removeEventListener("popstate", syncLessonJump);
       document.removeEventListener("click", chapterClick, true);
       document.removeEventListener("keyup", chapterClick, true);
       catalogElement?.removeEventListener("wheel", chapterWheel, true);
