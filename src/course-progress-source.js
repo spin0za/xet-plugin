@@ -2,7 +2,7 @@
   // Runs in MAIN with the native catalog and read APIs. Page type is only an
   // entry guard; the mounted catalog decides whether this adapter applies.
   function installCourseProgress(expectedPath, expectedUrl) {
-    const STATE = "__xetCourseProgress", STOP = "xet:course-progress-stop", REVISION = 10;
+    const STATE = "__xetCourseProgress", STOP = "xet:course-progress-stop", REVISION = 11;
     const ROUTE = /^\/p\/t_pc\/course_pc_detail\/(camp_pro|video|audio|document|image_text|camp|member|column|big_column)\/([\w-]+)\/?$/;
     const COURSE = /^(?:course_|c_)[\w-]+$/;
     const match = location.pathname.match(ROUTE), url = new URL(location.href);
@@ -317,7 +317,7 @@
     // just the intended row in the tab, then wait for the native catalog to
     // render it. Never use the playback/progress notification as intent.
     const lessonMark = "xet:catalog-lesson-click", lessonTTL = 30_000;
-    let lessonMemory = null, lessonJump = null;
+    let lessonMemory = null, lessonJump = null, playerClick = null;
     function readLessonMark() {
       try { return sessionStorage.getItem(lessonMark) || lessonMemory; } catch { return lessonMemory; }
     }
@@ -329,18 +329,67 @@
       lessonJump?.abort(); lessonJump = null;
       if (raw && readLessonMark() === raw) writeLessonMark(null);
     }
+    function markLesson(from, id) {
+      cancelLessonJump();
+      writeLessonMark(JSON.stringify({ course, from, id, expires: Date.now() + lessonTTL }));
+    }
+    function isNextPromptAction(target) {
+      const next = /^(?:(?:立即)?(?:跳转(?:到|至)?|进入|播放|学习))?下(?:一)?(?:个)?(?:小节|节|课)(?:课程)?$/;
+      const clean = value => value?.replace(/[\s：:。！!？?›»→]/g, "") || "";
+      const label = el => clean(el?.getAttribute("aria-label") || el?.textContent);
+      const button = target?.closest?.("button, a, [role='button']") || target;
+      const action = label(button);
+      if (next.test(action) || next.test(label(target?.parentElement))) return true;
+      if (!/^(确定|确认|继续|立即(?:跳转|播放|进入)|跳转)$/.test(action)) return false;
+      const prompt = /(?:跳转(?:到|至)?|进入|播放)下(?:一)?(?:个)?(?:小节|节|课)/;
+      const dialog = button.closest("[role='dialog'], [role='alertdialog'], .el-message-box, .el-dialog, .ss-dialog, .ss-message-box");
+      if (dialog && prompt.test(label(dialog))) return true;
+      for (let el = button.parentElement, depth = 0; el && depth < 4; el = el.parentElement, depth++) {
+        const text = label(el);
+        if (text.length <= 150 && prompt.test(text)) return true;
+      }
+      return false;
+    }
     function onLessonClick(event) {
       if (!live() || !event.isTrusted || event.defaultPrevented || event.button !== 0 ||
           event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      playerClick = null;
       const row = event.target.closest?.(".section_item_box");
-      if (!row || !catalog.$el?.contains(row)) return;
+      const from = location.pathname.replace(/\/$/, "");
+      if (!row || !catalog.$el?.contains(row)) {
+        if (!mediaLesson() || !window.navigation) return;
+        // A button can call the native router without exposing an href. A
+        // navigation during this exact trusted event dispatch is explicit;
+        // only a recognizable next-prompt action may also settle async.
+        const click = { event, from, anchor: event.target.closest?.("a[href]"),
+          until: isNextPromptAction(event.target) ? performance.now() + 5000 : 0 };
+        playerClick = click;
+        setTimeout(() => { if (playerClick === click) { click.event = null; if (!click.until) playerClick = null; } }, 0);
+        return;
+      }
       const vm = row.__vue__?.sectionItem && row.__vue__.$el === row ? row.__vue__ :
         descendants(catalog).find(child => child.$el === row && child.sectionItem);
       const id = vm?.sectionItem?.chapter_id;
       if (!/^[\w-]+$/.test(id || "")) return;
-      const from = location.pathname.replace(/\/$/, "");
-      cancelLessonJump();
-      if (!mediaLesson() || from.split("/").at(-1) !== id) writeLessonMark(JSON.stringify({ course, from, id, expires: Date.now() + lessonTTL }));
+      if (!mediaLesson() || from.split("/").at(-1) !== id) markLesson(from, id);
+      else cancelLessonJump();
+    }
+    function onPlayerNavigate(event) {
+      const click = playerClick;
+      if (!click || !event.isTrusted || !live() || click.from !== location.pathname.replace(/\/$/, "")) return;
+      const duringClick = Boolean(click.event?.eventPhase);
+      const byLink = click.anchor && event.userInitiated && event.sourceElement === click.anchor;
+      if (!duringClick && !byLink && !(click.until > performance.now())) { playerClick = null; return; }
+      if (event.navigationType !== "push" && event.navigationType !== "replace" || event.downloadRequest != null || event.formData) {
+        playerClick = null; return;
+      }
+      const dest = new URL(event.destination.url), match = dest.pathname.match(ROUTE);
+      if (dest.origin === location.origin && dest.pathname.replace(/\/$/, "") === click.from) return;
+      playerClick = null;
+      const destCourse = dest.searchParams.get("parent_pro_id") || dest.searchParams.get("pro_id") || dest.searchParams.get("product_id");
+      if (dest.origin !== location.origin || !["audio", "video"].includes(match?.[1]) || match[2] === click.from.split("/").at(-1) ||
+          destCourse && destCourse !== course) return;
+      markLesson(click.from, match[2]);
     }
     function keepLessonVisible(box, row) {
       if (!box?.contains(row) || box.scrollHeight <= box.clientHeight + 1) return;
@@ -390,7 +439,7 @@
         finally { if (lessonJump === controller) cancelLessonJump(raw); }
       })();
     }
-    function lessonInput(event) { if (event.isTrusted) cancelLessonJump(); }
+    function lessonInput(event) { if (event.isTrusted) { playerClick = null; cancelLessonJump(); } }
     function lessonKey(event) {
       if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " ", "Escape"].includes(event.key)) lessonInput(event);
     }
@@ -664,15 +713,18 @@
     document.addEventListener("keydown", lessonKey, true);
     for (const type of ["pointerdown", "wheel", "touchmove"]) document.addEventListener(type, lessonInput, { capture: true, passive: true });
     document.addEventListener("visibilitychange", syncLessonJump);
+    window.navigation?.addEventListener("navigate", onPlayerNavigate);
     window.navigation?.addEventListener("currententrychange", syncLessonJump);
     window.addEventListener("popstate", syncLessonJump);
     restore.push(() => {
       cancelChapterJump();
+      playerClick = null;
       lessonJump?.abort(); lessonJump = null;
       document.removeEventListener("click", onLessonClick, true);
       document.removeEventListener("keydown", lessonKey, true);
       for (const type of ["pointerdown", "wheel", "touchmove"]) document.removeEventListener(type, lessonInput, true);
       document.removeEventListener("visibilitychange", syncLessonJump);
+      window.navigation?.removeEventListener("navigate", onPlayerNavigate);
       window.navigation?.removeEventListener("currententrychange", syncLessonJump);
       window.removeEventListener("popstate", syncLessonJump);
       document.removeEventListener("click", chapterClick, true);
