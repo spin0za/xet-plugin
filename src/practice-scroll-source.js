@@ -246,17 +246,126 @@
     return { ok: true };
   }
 
+  // Favorites use AnswerPage, not PracticeSheet: all rows are already present,
+  // and grouped answer-card items carry the native parent ordinal in weight[0].
+  // Observe the card's own explicit selection without replacing its Vue handler.
+  function installCollectionScroll(expected) {
+    const STATE = "__xetCollectionScroll", STOP = "xet:practice-scroll-stop";
+    const route = () => location.pathname + location.search;
+    const match = location.pathname.match(/^\/p\/t_pc\/pc_evaluation\/question_collect\/answer\/([\w-]+)\/?$/);
+    if (!match || route() !== expected) return { ok: false };
+    const root = document.querySelector(".errbook-practice");
+    const sheet = root?.querySelector(".practice-answer-page");
+    const scroller = sheet?.querySelector(".all-questions-container");
+    const card = sheet?.querySelector(".collapsible-card")?.__vue__;
+    const owner = card?.$parent;
+    const query = new URLSearchParams(location.search);
+    if (!scroller || !card?.$on || !card?.$off || typeof owner?.$nextTick !== "function" ||
+        owner.$el !== root || !owner.isCollect || owner.classifyId !== match[1] ||
+        owner.collectionId !== (query.get("collection_id") || "") || owner.taskId !== (query.get("taskId") || "")) {
+      return { ok: false };
+    }
+    const existing = window[STATE];
+    if (existing?.card === card && existing.scroller === scroller && existing.route === expected) return { ok: true };
+    existing?.stop();
+    const EVENT = "handleSwitchQuestion";
+    let pin = null, revision = 0, active = true;
+    const live = () => active && route() === expected && scroller.isConnected && !card._isDestroyed;
+
+    function release() {
+      revision++;
+      if (!pin) return;
+      const current = pin;
+      pin = null;
+      current.resize.disconnect();
+      cancelAnimationFrame(current.frame);
+      clearTimeout(current.timeout);
+      scroller.removeEventListener("scroll", current.scroll);
+    }
+
+    function onSwitch(item, cardIndex) {
+      const index = Array.isArray(item?.weight) ? item.weight[0] : cardIndex;
+      if (!live() || !Number.isInteger(index) || index < 0) return;
+      release();
+      const click = revision;
+      // Vue has queued the native scroll before emitting to this listener.
+      // Let it update the selected/grouped question first, then settle only the inner list.
+      owner.$nextTick(() => {
+        if (!live() || revision !== click || owner.currentAnswerSheetIndex !== cardIndex) return;
+        const id = `practice-question-anchor-${index + 1}`;
+        const target = scroller.querySelector(`:scope > #${id}`);
+        if (!target) return;
+        let current;
+        const valid = () => pin === current && live() && target.parentElement === scroller;
+        const center = () => {
+          const row = target.getBoundingClientRect(), list = scroller.getBoundingClientRect();
+          return scroller.scrollTop + row.top - list.top - scroller.clientTop +
+            (row.height - scroller.clientHeight) / 2;
+        };
+        const clamp = y => Math.min(Math.max(0, y), scroller.scrollHeight - scroller.clientHeight);
+        const align = () => {
+          if (!valid()) { if (pin === current) release(); return; }
+          current.center = center();
+          scroller.scrollTo({ top: clamp(current.center), behavior: "instant" });
+        };
+        const scroll = () => {
+          if (valid() && Math.abs(center() - current.center) < 1 &&
+              Math.abs(scroller.scrollTop - clamp(current.center)) > 2) release();
+        };
+        const resize = new ResizeObserver(() => {
+          if (!valid()) return;
+          cancelAnimationFrame(current.frame);
+          current.frame = requestAnimationFrame(align);
+        });
+        current = pin = { center: null, scroll, resize, frame: 0, timeout: setTimeout(release, 1600) };
+        resize.observe(scroller);
+        for (const row of scroller.children) {
+          resize.observe(row, { box: "border-box" });
+          if (row === target) break;
+        }
+        scroller.addEventListener("scroll", scroll, { passive: true });
+        align();
+      });
+    }
+    function onInput(event) {
+      if (!event.isTrusted) return;
+      if (event.type === "keydown") {
+        if (!/^(?:ArrowUp|ArrowDown|PageUp|PageDown|Home|End| )$/.test(event.key) ||
+            event.target?.closest?.("button,input,textarea,select,[role=button],[contenteditable]")) return;
+      } else if (!scroller.contains(event.target)) return;
+      release();
+    }
+    const inputs = ["wheel", "touchstart", "pointerdown", "keydown"];
+    const state = { card, scroller, route: expected,
+      stop() {
+        active = false;
+        release();
+        card.$off(EVENT, onSwitch);
+        for (const type of inputs) sheet.removeEventListener(type, onInput, true);
+        window.removeEventListener(STOP, state.stop);
+        if (window[STATE] === state) delete window[STATE];
+      },
+    };
+    window[STATE] = state;
+    card.$on(EVENT, onSwitch);
+    for (const type of inputs) sheet.addEventListener(type, onInput, { capture: true, passive: true });
+    window.addEventListener(STOP, state.stop);
+    return { ok: true };
+  }
+
   async function resolve(message, sender, { siteAccess, readSettings }) {
     const site = siteAccess.siteInfo(sender.url);
     if (!site || !Number.isInteger(sender.tab?.id) || sender.frameId !== 0) return { ok: false };
     const url = new URL(sender.url);
-    if (!/^\/p\/t_pc\/pc_evaluation\/practice_sheet\/[\w-]+\/?$/.test(url.pathname) ||
+    const collection = /^\/p\/t_pc\/pc_evaluation\/question_collect\/answer\/[\w-]+\/?$/.test(url.pathname);
+    if ((!collection && !/^\/p\/t_pc\/pc_evaluation\/practice_sheet\/[\w-]+\/?$/.test(url.pathname)) ||
         message.route !== url.pathname + url.search) return { ok: false };
     const settings = await readSettings();
     if (settings.disabledSites.includes(site.origin) || !(await siteAccess.isAuthorized(site.origin))) return { ok: false };
     const target = sender.documentId ? { tabId: sender.tab.id, documentIds: [sender.documentId] }
       : { tabId: sender.tab.id, frameIds: [0] };
-    const [result] = await chrome.scripting.executeScript({ target, world: "MAIN", func: installPracticeScroll, args: [message.route] });
+    const [result] = await chrome.scripting.executeScript({ target, world: "MAIN",
+      func: collection ? installCollectionScroll : installPracticeScroll, args: [message.route] });
     return sender.documentId && result?.documentId !== sender.documentId ? { ok: false } : result?.result || { ok: false };
   }
   globalThis.XetPracticeScrollSource = Object.freeze({ installPracticeScroll, resolve });

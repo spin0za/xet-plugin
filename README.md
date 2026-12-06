@@ -43,6 +43,7 @@ A local Chrome and Edge extension that defaults to the highest available Xiaoe T
 - 错题本列表的浏览器标签标题取自页面顶部标题文字，随加载和页面标题变化更新，不硬编码名称；练习记录页使用“练习记录”作为标签标题，不受内部页签、筛选条件影响。离开对应页面或停用插件时恢复网站标题。
 - 练习、背题、解析及错题本中的题目与选项文字可直接拖选，使用 Ctrl+C 或浏览器右键菜单复制；拖选选项文字不会同时提交答案。不修改网站的服务端设置，停用插件后恢复原有限制。
 - 题干与选项中从富文本带入的特殊字体统一继承页面默认字体，覆盖原练习、背题、解析和错题本；去掉覆盖整段题目文字的导入加粗，保留局部强调、斜体、下划线及字号，不修改题目内容，公式和控件字体保持不变。
+- 题目收藏目录随内容收紧，统一章节展开图标和「开始练习」主按钮；只有「所有题目」可练习时隐藏无入口的空章节。收藏做题沿用新版答题卡、横屏解析预览和题目排版，可拖选文字而不误答。主动跳题后短暂保持所选题目位置，手动滚动立即解除，不改收藏或作答流程。
 - 错题本列表显示原题号，并按原题顺序排列，搜索与管理操作保持不变。有本地记录时立即显示；缺少记录时，默认从当前错题本页面直接请求网站接口，读取完整题序并保存，不打开练习页面、不新增标签页，也不答题或交卷。优先恢复未交卷记录，网站确认已交卷后才按固定顺序、完整题数开始新记录；因此仍可能新增正常答题记录。随机出题、受限或无法对应的题目不猜填题号，不保存答案。题号记录不设组数上限，不因新练习增加而自动淘汰；同一练习任务更新原记录，仍受 Chrome 本地存储总额度约束。
 - 题号读取使用完整练习记录接口，无需逐题滚动加载。错题缺少任务 ID 时，可从同网站、同原练习的已验证记录中补全无冲突的题号；只有能够确认同一完整顺序时才合并排序，存在冲突时不猜填。
 - 错题本未提供课程任务 ID 时，先通过网站自身的练习信息接口补全；支持网站以 `-1` 表示默认固定顺序。纯接口取号验证恢复记录的实际顺序与完整题数，不重建或改变用户已有的随机、部分题数或背题记录。无法验证来源或顺序时明确提示，不自动改用标签页、不反复创建答题记录。
@@ -173,6 +174,7 @@ playwright-cli run-code "$(<output/playwright/verify-extension-ui.js)"
 - Derives the error-book list's browser-tab title from its page heading without hardcoded labels. The practice-record overview uses “练习记录” as its tab title, independent of inner tabs and filters. Leaving either page or disabling the extension restores the site's title.
 - Restores native selection, Ctrl+C and the browser context menu for question and option text in practice, rote review, analyses and the error book. Drag-selecting option text does not submit an answer. Server-side settings are unchanged, and disabling the extension restores the original restrictions.
 - Makes imported rich-text font faces in questions and options inherit the page's default font across practice, rote review, analysis and error-book pages. Normalizes imported full-question bold while preserving partial emphasis, italics, underlines and sizes; formula and control fonts remain unchanged.
+- The question-collection directory uses a compact layout and a clear Start Practice button. The collection answer page shares the redesigned answer card, landscape explanations, typography, and safe text selection; it stabilizes explicit card jumps without fighting manual scrolling or changing native answers.
 - Displays original numbers and ordering in the error book without changing search or management. Cached numbers appear immediately; missing mappings use same-origin site requests from the current book, without loading a practice page or opening a tab. Unfinished attempts are resumed; confirmed submitted attempts may start one fixed/full unanswered record. Random, partial, restricted or unmatched orders are never guessed, and answers are not stored. Mappings have no count limit or automatic eviction, subject to Chrome's total local-storage quota.
 - Reads full practice records without scrolling through lazy-rendered questions. Missing task IDs can recover unambiguous numbers from verified mappings for the same merchant and source; sorting requires a confirmed common full order, and conflicts are never guessed.
 - Resolves missing course task IDs using the site's practice-info endpoint and recognizes its `-1` default-fixed setting. Direct requests verify the resumed attempt's actual generation settings and full length without replacing an existing random, partial or rote attempt. Unverified metadata receives explicit feedback without automatically opening a helper or repeatedly creating attempts.
@@ -418,6 +420,8 @@ tests/
 
 `verify-question-typography.js` uses an isolated real-extension profile to verify imported question and option fonts, preservation of emphasis and sizes, formula and control exclusions, dynamic content, route changes and restoration on site disable. It never reads or changes real practice answers.
 
+`verify-collection-practice.js` 在同样的独立配置中验证收藏目录紧凑布局、章节展开、空分组和开始入口，以及做题页的横屏解析、答题卡、文字拖选、组合题定位和手动滚动解除定位。题目与页面响应均为夹具。
+
 ## 许可证 / License
 
 除另有说明及第三方素材外，本项目的原创代码与文档采用 [PolyForm Noncommercial License 1.0.0](LICENSE)。允许在许可证规定的非商业目的下使用、学习、修改和分发；商业使用需要向相关版权持有人另行取得授权。版权持有人仍保留对自己作品另行授权的权利。这属于源码可见（Source Available）项目，不属于 OSI 定义的开源软件。
@@ -438,7 +442,9 @@ The project icon is derived from game content from *Age of Empires II: Definitiv
 
 ## 版本 / Version
 
-Current version: **1.32.35**
+Current version: **1.32.36**
+
+1.32.36：更新题目收藏目录和做题页，统一答题卡、解析预览与题目排版，支持安全拖选和稳定跳题。
 
 1.32.35：手动点击片尾的「跳转到下一小节」时，目录显示实际打开的小节。倒计时自动切换和播放进度更新不会触发目录定位。
 

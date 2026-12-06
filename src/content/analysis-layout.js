@@ -2,9 +2,11 @@
   const modules = (globalThis.__xetPlayerHelperModules ||= {});
   if (modules.analysisLayout) return;
 
-  // Practice, rote review, submitted analyses and error-book practice share
-  // rich-text explanation embeds, including the error book's readonly view.
-  const ANALYSIS_PATH = /\/pc_evaluation\/(?:practice_sheet|practice_analysis|exam_analysis|errbook\/practice)\//;
+  // Practice, submitted analyses, and both error-book and collection answers
+  // share the answer card and rich-text explanation embeds.
+  const ANALYSIS_PATH = /\/pc_evaluation\/(?:practice_sheet|practice_analysis|exam_analysis|errbook\/practice|question_collect\/answer)\//;
+  const CATALOG_PATH = /^\/p\/t_pc\/pc_evaluation\/question_collect\/[\w-]+\/?$/;
+  const CATALOG_MARKER = "data-xet-collection-catalog";
   const MARKER = "data-xet-analysis-layout";
   const EMBED_MARKER = "data-xet-analysis-embed";
   const CONTAINER_MARKER = "data-xet-analysis-container";
@@ -89,6 +91,7 @@
 
     function update() {
       const active = ANALYSIS_PATH.test(location.pathname);
+      if (window.top === window) document.documentElement.toggleAttribute(CATALOG_MARKER, CATALOG_PATH.test(location.pathname));
       if (document.documentElement.hasAttribute(MARKER) !== active) {
         document.documentElement.toggleAttribute(MARKER, active);
       }
@@ -192,6 +195,7 @@
       containers.clear();
       frames.clear();
       document.documentElement.removeAttribute(EMBED_MARKER);
+      if (window.top === window) document.documentElement.removeAttribute(CATALOG_MARKER);
       if (originalMarker === null) {
         document.documentElement.removeAttribute(MARKER);
       } else {

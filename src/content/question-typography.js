@@ -2,7 +2,7 @@
   const modules = (globalThis.__xetPlayerHelperModules ||= {});
   if (modules.questionTypography) return;
 
-  const PATH = /^\/p\/t_pc\/pc_evaluation\/(?:practice_sheet|practice_analysis|exam_sheet|exam_analysis|errbook\/(?:practice|detail))\//;
+  const PATH = /^\/p\/t_pc\/pc_evaluation\/(?:practice_sheet|practice_analysis|exam_sheet|exam_analysis|errbook\/(?:practice|detail)|question_collect\/answer)\//;
   const MARKER = "data-xet-question-typography";
   const FULL_BOLD = "data-xet-question-full-bold";
   const TEXT = ".question-content, .question-option-item__content, .errbook-detail-page .card-content";

@@ -2,7 +2,7 @@
   const modules = (globalThis.__xetPlayerHelperModules ||= {});
   if (modules.textSelection) return;
 
-  const EVALUATION_PATH = /\/pc_evaluation\/(?:practice_sheet|practice_analysis|exam_sheet|exam_analysis|errbook\/practice)\//;
+  const EVALUATION_PATH = /\/pc_evaluation\/(?:practice_sheet|practice_analysis|exam_sheet|exam_analysis|errbook\/practice|question_collect\/answer)\//;
   const TEXT = ".question-content, .question-option-item__content";
   // Answer rows themselves have role=button. Their content is selectable text;
   // unrelated buttons (including buttons nested in that content) stay excluded.

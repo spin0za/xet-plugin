@@ -11,6 +11,95 @@
   overflow-wrap: anywhere;
 }
 
+/* Collection directory only. Keep the site's hierarchy and practice links. */
+html[data-xet-collection-catalog] .collect-catalog-page,
+html[data-xet-collection-catalog] .collect-catalog-card {
+  min-height: 0 !important;
+}
+html[data-xet-collection-catalog] .collect-catalog-container {
+  width: min(calc(100% - 32px), 1180px) !important;
+  min-width: 0;
+}
+html[data-xet-collection-catalog] .collect-catalog-card .catalog-tab {
+  margin-block-start: 12px;
+}
+/* The native directory describes chapter groups, not individual questions.
+   Omit dead groups only if the "All questions" action is available. */
+html[data-xet-collection-catalog] .tree-wrapper:has(> .tree-node:first-child > .node-container > .node-content .practice-btn)
+  > .tree-node:has(> .node-container > .node-icon):not(:has(.practice-btn)) {
+  display: none;
+}
+html[data-xet-collection-catalog] .collect-catalog-card .tree-node .node-container {
+  padding-block-start: 10px;
+}
+html[data-xet-collection-catalog] .collect-catalog-card .tree-node .node-content {
+  min-height: 40px;
+  height: auto;
+  min-width: 0;
+}
+html[data-xet-collection-catalog] .collect-catalog-card :is(.node-header, .level5-header) {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+html[data-xet-collection-catalog] .collect-catalog-card .node-header__right {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+html[data-xet-collection-catalog] .collect-catalog-card :is(.title, .level5-title) {
+  overflow-wrap: anywhere;
+}
+html[data-xet-collection-catalog] .collect-catalog-card .tree-node > .node-container > .node-icon {
+  color: var(--xet-night-muted, #596579);
+  margin-inline-end: 8px;
+  width: 24px;
+}
+html[data-xet-collection-catalog] .collect-catalog-card .node-icon > img {
+  display: none;
+}
+html[data-xet-collection-catalog] .collect-catalog-card .tree-node > .node-container > .node-icon::before {
+  content: none;
+}
+html[data-xet-collection-catalog] .collect-catalog-card .tree-node > .node-container > .node-icon::after {
+  inset: auto;
+  position: relative;
+  width: 5px;
+  height: 5px;
+  background: currentColor;
+}
+html[data-xet-collection-catalog] .collect-catalog-card
+  .tree-node:has(> .children-wrapper > .tree-node) > .node-container > .node-icon::after {
+  width: 8px;
+  height: 8px;
+  border-radius: 0;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  background: transparent;
+  transform: rotate(45deg);
+}
+html[data-xet-collection-catalog] .tree-node:has(> .children-wrapper:not([style*="display: none"]) > .tree-node)
+  > .node-container > .node-icon::after {
+  transform: rotate(225deg);
+}
+html[data-xet-collection-catalog] .collect-catalog-card .connect-line {
+  background: var(--xet-night-border, #d7dee9);
+}
+html[data-xet-collection-catalog][data-xet-night-page] .collect-catalog-card .level5-card {
+  background-color: var(--xet-night-inset);
+}
+html[data-xet-collection-catalog] .collect-catalog-card .connect-line-wrapper {
+  top: 32px;
+  bottom: -8px;
+}
+html[data-xet-collection-catalog] .collect-catalog-card .practice-btn {
+  min-height: 36px;
+  border-color: transparent !important;
+  background: #1265df !important;
+  color: white !important;
+}
+html[data-xet-collection-catalog] .collect-catalog-card .practice-btn:hover {
+  background: #0b53be !important;
+}
+
 /* Opt-in colors only. Never invert the document or touch its layout. Use
    named component surfaces so images, PDFs and playback controls stay intact. */
 @media (forced-colors: none) {
@@ -212,7 +301,7 @@
   }
 
   html[data-xet-night-page] :is(
-    .sub-tab-item, .manage-btn, .cancel-btn, :is(.collect-catalog-page, .errbook-drillbook-page) .practice-btn,
+    .sub-tab-item, .manage-btn, .cancel-btn, .errbook-drillbook-page .practice-btn,
     .header-icon-item, .draft-btn, .xet-analysis-action, .xet-practice-undo,
     .xet-history-more, .xet-duplicate-favorites-button, .xet-history-status button,
     .ss-button__default, .question-option-item__marker, .judge-option__icon,
